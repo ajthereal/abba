@@ -497,15 +497,19 @@ function showLock(message = '') {
 function showSetup(message = '') {
   gate.hidden = false; app.hidden = true;
   gate.innerHTML = `<h1>Abba</h1><p class="tag">Set up this device</p>
-    <form id="setup"><label for="s-url">Web app URL</label><input class="field" id="s-url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(auth.getUrl())}">
-    <label for="s-code">Setup code</label><input class="field" id="s-code" type="password" autocomplete="off" placeholder="The code from your Script Properties">
+    <form id="setup"><label for="s-code">Setup code</label><input class="field" id="s-code" type="password" autocomplete="off" placeholder="The code from your Script Properties">
     <div class="hint">You will be asked to set up Face ID next. Only this device will be able to open Abba.</div>
-    <button class="btn primary" id="s-go" type="submit">Set up with Face ID</button></form><div class="gerr" id="gerr">${esc(message)}</div>`;
+    <button class="btn primary" id="s-go" type="submit">Set up with Face ID</button>
+    <div id="adv" hidden><label for="s-url">Server URL</label><input class="field" id="s-url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(auth.getOverride())}"><div class="hint">Leave empty to use the built-in server.</div></div></form>
+    <div class="gerr" id="gerr">${esc(message)}</div><button class="link" id="adv-t" type="button">Advanced</button>`;
+  $('#adv').hidden = !auth.getOverride();
+  $('#adv-t').onclick = () => { $('#adv').hidden = !$('#adv').hidden; };
   $('#setup').onsubmit = async (e) => {
     e.preventDefault();
-    const url = $('#s-url').value.trim(), code = $('#s-code').value.trim(); const er = $('#gerr'); er.textContent = '';
-    if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) { er.textContent = 'That does not look like an Apps Script web app URL. It should start with https://script.google.com/ and end with /exec.'; return; }
+    const ov = $('#s-url').value.trim(), code = $('#s-code').value.trim(); const er = $('#gerr'); er.textContent = '';
+    if (ov && !/^https:\/\/script\.google\.com\/.+\/exec$/.test(ov)) { er.textContent = 'That does not look like an Apps Script web app URL. It should start with https://script.google.com/ and end with /exec.'; return; }
     if (!code) { er.textContent = 'Enter your setup code.'; return; }
+    auth.setOverride(ov); const url = auth.getUrl();
     const b = $('#s-go'); b.disabled = true; b.textContent = 'Setting up…';
     try {
       const r = await auth.enroll(url, code);

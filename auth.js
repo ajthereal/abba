@@ -2,8 +2,11 @@
 // PRF mode: the passkey's PRF output is turned into an AES-GCM key that encrypts the token at rest.
 // Gate mode (no PRF support): the token sits in localStorage and a Face ID assertion gates the app.
 import { rawCall } from './api.js';
+import { BACKEND_URL } from './config.js';
 
-const LS = { url: 'abba.url', cred: 'abba.cred', mode: 'abba.mode', blob: 'abba.blob', salt: 'abba.salt' };
+// 'abba.url' is the old stored URL and is ignored. Only 'abba.urlOverride' (set from Advanced) beats the built-in one.
+const OVERRIDE = 'abba.urlOverride';
+const LS = { cred: 'abba.cred', mode: 'abba.mode', blob: 'abba.blob', salt: 'abba.salt' };
 const enc = new TextEncoder();
 
 export const b64u = {
@@ -14,9 +17,11 @@ export const b64u = {
 let memToken = null;
 export const getToken = () => memToken;
 export const lockNow = () => { memToken = null; };
-export const isConfigured = () => !!(localStorage.getItem(LS.url) && localStorage.getItem(LS.cred) && localStorage.getItem(LS.blob));
-export const getUrl = () => localStorage.getItem(LS.url) || '';
-export const resetDevice = () => Object.values(LS).forEach((k) => localStorage.removeItem(k));
+export const isConfigured = () => !!(localStorage.getItem(LS.cred) && localStorage.getItem(LS.blob));
+export const getUrl = () => localStorage.getItem(OVERRIDE) || BACKEND_URL;
+export const getOverride = () => localStorage.getItem(OVERRIDE) || '';
+export const setOverride = (u) => (u ? localStorage.setItem(OVERRIDE, u) : localStorage.removeItem(OVERRIDE));
+export const resetDevice = () => { Object.values(LS).forEach((k) => localStorage.removeItem(k)); localStorage.removeItem('abba.url'); };
 
 export function passkeySupported() {
   return !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
@@ -88,7 +93,6 @@ export async function enroll(url, code) {
     mode = 'prf';
   } else { blob = JSON.stringify({ plain: token }); mode = 'gate'; }
 
-  localStorage.setItem(LS.url, url);
   localStorage.setItem(LS.cred, credId);
   localStorage.setItem(LS.salt, b64u.enc(salt));
   localStorage.setItem(LS.mode, mode);

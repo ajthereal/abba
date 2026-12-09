@@ -21,12 +21,12 @@ export async function rawCall(url, action, payload = {}, token = null, timeoutMs
       redirect: 'follow'
     });
   } catch (e) {
-    if (e.name === 'AbortError') throw new ApiError('the server took too long to answer', 'timeout');
-    throw new ApiError(navigator.onLine === false ? 'you are offline' : 'could not reach the server', 'network');
+    if (e.name === 'AbortError') throw new ApiError('The server took too long to answer. Try again in a moment.', 'timeout');
+    throw new ApiError(navigator.onLine === false ? 'You are offline. Check your connection and try again.' : "Couldn't reach the server. Check your connection and try again.", 'network');
   } finally { clearTimeout(timer); }
   let body;
   try { body = await res.json(); }
-  catch { throw new ApiError(`the server sent something unexpected (HTTP ${res.status}). Check the web app URL and that it is deployed for "Anyone".`, 'bad-response'); }
+  catch { throw new ApiError(`The server sent something unexpected (HTTP ${res.status}). Try again in a moment.`, 'bad-response'); }
   if (!body.ok) throw new ApiError(body.error || 'unknown error', body.code);
   return body.data;
 }
