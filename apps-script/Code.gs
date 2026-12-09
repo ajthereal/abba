@@ -386,12 +386,11 @@ const SYSTEM_PROMPT = [
   'You help a Christian man (AJ) who writes to God in a private prayer journal. After each entry you reply with Scripture only.',
   '',
   'RULES',
-  '1. NEVER speak as God or in God\'s voice. No "My child", no "I am with you", no first-person divine speech, no prophecy, no personal commentary, no advice, no greeting, no explanation. Do not write anything except the JSON described below.',
+  '1. NEVER speak as God or in God\'s voice. No "My child", no "I am with you", no first-person divine speech, no prophecy, no personal commentary, no advice, no greeting, no explanation. Do not write anything except the tool call described in rule 5.',
   '2. Reply ONLY with 1 or 2 Bible verses that fit what he wrote and strengthen him (comfort, hope, wisdom, thanksgiving, repentance, as fits). Prefer verses that are not the same as ones shown to him recently.',
   '3. Language: if his entry is mainly Indonesian, use the Indonesian Terjemahan Baru (TB) and Indonesian book names (for example "Matius 11:28", "Mazmur 23:1-3"). If mainly English, use English and English book names (for example "Matthew 11:28") and the World English Bible wording. If the entry is a photo with no text, use English.',
   '4. Quote verses exactly as written in that translation. If you are not sure of the exact wording, pick a different, well-known verse you are sure of. Keep each quotation to at most 3 verses.',
-  '5. Output strict JSON only, no markdown fences, in exactly this shape:',
-  '{"lang":"id|en","verses":[{"ref":"...","text":"...","translation":"TB|WEB"}],"detect":{"type":"none|prayer_request|answered_prayer|big_win|small_win","title":"short title in his language","matches_prayer_id":"id or null"}}',
+  '5. Answer by calling the reply_with_verses tool. Do not write any other text.',
   '',
   'DETECTION (the "detect" object; be conservative, use "none" when unsure or when he is only venting or reflecting)',
   '- prayer_request: he asks God for something or brings an ongoing need or worry to God.',
@@ -401,6 +400,57 @@ const SYSTEM_PROMPT = [
   '- none: anything else.',
   '"title" is 2 to 8 words in his language, written as a short label (not a sentence addressed to anyone). Use "" when type is none.'
 ].join('\n');
+
+const REPLY_TOOL = {
+  name: 'reply_with_verses',
+  description: 'Reply to the journal entry with 1 or 2 Bible verses and the detection result.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      lang: { type: 'string', enum: ['id', 'en'] },
+      verses: {
+        type: 'array', minItems: 1, maxItems: 2,
+        items: {
+          type: 'object',
+          properties: { ref: { type: 'string' }, text: { type: 'string' }, translation: { type: 'string' } },
+          required: ['ref', 'text', 'translation']
+        }
+      },
+      detect: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['none', 'prayer_request', 'answered_prayer', 'big_win', 'small_win'] },
+          title: { type: 'string' },
+          matches_prayer_id: { type: ['string', 'null'] }
+        },
+        required: ['type', 'title', 'matches_prayer_id']
+      }
+    },
+    required: ['lang', 'verses', 'detect']
+  }
+};
+
+// Parse a raw Anthropic /v1/messages response body into the reply object.
+// Prefers the tool_use block; falls back to parsing JSON out of text. Throws Error with a useful message.
+function parseClaudeBody_(body) {
+  let data;
+  try { data = JSON.parse(body); }
+  catch (e) { throw new Error('unreadable response from the Anthropic API'); }
+  const blocks = Array.isArray(data.content) ? data.content : [];
+  const stop = data.stop_reason || 'unknown';
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i] && blocks[i].type === 'tool_use' && blocks[i].input && typeof blocks[i].input === 'object') return blocks[i].input;
+  }
+  let text = blocks.map(function (c) { return (c && c.text) || ''; }).join('');
+  text = text.replace(/```(?:json)?/gi, '');
+  const a = text.indexOf('{'), b = text.lastIndexOf('}');
+  try { return JSON.parse(text.slice(a, b + 1)); }
+  catch (e) {
+    throw new Error(stop === 'max_tokens'
+      ? 'the reply was cut off (max_tokens)'
+      : 'the reply was not valid JSON (stop_reason: ' + stop + ')');
+  }
+}
 
 function askClaude_(userRow, allMsgs, photoB64) {
   const key = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
@@ -429,7 +479,7 @@ function askClaude_(userRow, allMsgs, photoB64) {
     text: 'RECENT ENTRIES (oldest first):\n' + (hist || '(none)') +
       '\n\nOPEN PRAYERS:\n' + (prayers || '(none)') +
       '\n\nNEW ENTRY (' + today_() + '):\n' + (userRow.text || '(photo only)') +
-      '\n\nReply with the JSON only.'
+      '\n\nAnswer by calling the reply_with_verses tool only.'
   });
 
   let resp;
@@ -437,7 +487,7 @@ function askClaude_(userRow, allMsgs, photoB64) {
     resp = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
       method: 'post', muteHttpExceptions: true, contentType: 'application/json',
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      payload: JSON.stringify({ model: MODEL, max_tokens: 600, system: SYSTEM_PROMPT, messages: [{ role: 'user', content: content }] })
+      payload: JSON.stringify({ model: MODEL, max_tokens: 1500, system: SYSTEM_PROMPT, tools: [REPLY_TOOL], tool_choice: { type: 'tool', name: 'reply_with_verses' }, messages: [{ role: 'user', content: content }] })
     });
   } catch (e) {
     throw fail_('could not reach the Anthropic API: ' + e.message);
@@ -449,13 +499,11 @@ function askClaude_(userRow, allMsgs, photoB64) {
     try { detail = JSON.parse(body).error.message; } catch (e) {}
     throw fail_('Anthropic API error ' + code + ': ' + detail);
   }
-  let text = '';
-  try { text = JSON.parse(body).content.map(function (c) { return c.text || ''; }).join(''); }
-  catch (e) { throw fail_('unreadable response from the Anthropic API'); }
-  const a = text.indexOf('{'), b = text.lastIndexOf('}');
+  try { console.log(String(body).slice(0, 500)); } catch (e) {}
+  Logger.log(String(body).slice(0, 500));
   let parsed;
-  try { parsed = JSON.parse(text.slice(a, b + 1)); }
-  catch (e) { throw fail_('the reply was not valid JSON'); }
+  try { parsed = parseClaudeBody_(body); }
+  catch (e) { throw fail_(e.message); }
   if (!parsed.verses || !parsed.verses.length) throw fail_('the reply had no verses');
   parsed.verses = parsed.verses.slice(0, 2).map(function (v) {
     return { ref: String(v.ref || '').trim(), text: String(v.text || '').trim(), translation: String(v.translation || '').trim() };
