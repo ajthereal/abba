@@ -21,7 +21,23 @@ export const isConfigured = () => !!(localStorage.getItem(LS.cred) && localStora
 export const getUrl = () => localStorage.getItem(OVERRIDE) || BACKEND_URL;
 export const getOverride = () => localStorage.getItem(OVERRIDE) || '';
 export const setOverride = (u) => (u ? localStorage.setItem(OVERRIDE, u) : localStorage.removeItem(OVERRIDE));
-export const resetDevice = () => { Object.values(LS).forEach((k) => localStorage.removeItem(k)); localStorage.removeItem('abba.url'); };
+export const resetDevice = () => { Object.values(LS).forEach((k) => localStorage.removeItem(k)); ['abba.url', CONFIRM].forEach((k) => localStorage.removeItem(k)); };
+
+// A new device stays pending on the server until registerPasskey succeeds. While 'abba.confirm' is set,
+// this is tried again before the next request. Failures are silent: an unrecognised device shows up there.
+const CONFIRM = 'abba.confirm';
+let confirming = null;
+export function confirmDevice() {
+  if (!localStorage.getItem(CONFIRM) || !memToken) return Promise.resolve();
+  confirming = confirming || rawCall(getUrl(), 'registerPasskey', { device: deviceName() }, memToken, 30000)
+    .then(() => localStorage.removeItem(CONFIRM), () => {}).finally(() => { confirming = null; });
+  return confirming;
+}
+function deviceName() {
+  const ua = navigator.userAgent; // iPadOS Safari says it is a Macintosh
+  const kind = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : 'Browser';
+  return kind + ' ' + new Date().toISOString().slice(0, 10);
+}
 
 export function passkeySupported() {
   return !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
@@ -60,7 +76,7 @@ async function assertion(credId, salt) {
 
 export async function enroll(url, code) {
   if (!passkeySupported()) throw new Error('Face ID (passkeys) is not available here. Open Abba over https in Safari.');
-  const device = (/iPad/.test(navigator.userAgent) ? 'iPad' : /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'Browser') + ' ' + new Date().toISOString().slice(0, 10);
+  const device = deviceName();
   const { token } = await rawCall(url, 'enroll', { code, device });
 
   let cred;
@@ -99,13 +115,9 @@ export async function enroll(url, code) {
   localStorage.setItem(LS.blob, blob);
   memToken = token;
 
-  // Record the passkey in the Auth tab. If this fails the app still works; the user is told.
-  let note = '';
-  try {
-    const pk = cred.response.getPublicKey && cred.response.getPublicKey();
-    await rawCall(url, 'registerPasskey', { credentialId: credId, publicKey: pk ? b64u.enc(pk) : '', device }, token);
-  } catch (e) { note = `Face ID is set, but the passkey could not be recorded in the sheet (${e.message}).`; }
-  return { mode, note };
+  localStorage.setItem(CONFIRM, '1');
+  await confirmDevice();
+  return { mode };
 }
 
 export async function unlock() {

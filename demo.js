@@ -22,6 +22,8 @@ const V = {
   lam: { ref: 'Lamentations 3:22-23', translation: 'WEB', text: 'It is because of Yahweh’s loving kindnesses that we are not consumed, because his compassion doesn’t fail. They are new every morning. Great is your faithfulness.' }
 };
 
+Object.values(V).forEach((v) => { v.checked = true; });
+
 let seq = 100;
 const nid = () => 'd' + (seq++).toString(36) + 'x';
 let messages = [], prayers = [], wins = [];
@@ -42,7 +44,7 @@ function seed() {
   m.push(me('b1', at(6, 22, 5), 'Tuhan, aku takut soal bisnis bulan ini. Tolong aku percaya sama Engkau, bukan sama angka-angka di layar.', 'id'));
   m.push(verse('b1v', at(6, 22, 5), 'b1', [V.phil], 'id', { detect: { type: 'prayer_request', title: 'Percaya Tuhan soal bisnis bulan ini' }, applied: { kind: 'prayer_added', prayerId: 'p3', label: 'Prayers' } }));
   m.push(me('b2', at(4, 6, 30), 'Good morning Lord. I want to start today by saying thank You for Jasmine\'s laugh at breakfast.', 'en'));
-  m.push(verse('b2v', at(4, 6, 31), 'b2', [V.ps46], 'en', { detect: { type: 'small_win', title: 'Jasmine\'s laugh at breakfast' }, applied: { kind: 'win', winId: 'w3', label: 'Small wins' } }));
+  m.push(verse('b2v', at(4, 6, 31), 'b2', [{ ref: 'Psalm 126:3', translation: 'WEB', text: '', checked: false }], 'en', { detect: { type: 'small_win', title: 'Jasmine\'s laugh at breakfast' }, applied: { kind: 'win', winId: 'w3', label: 'Small wins' } }));
   m.push(me('b3', at(3, 20, 12), 'Tuhan terima kasih, klien itu akhirnya closing! Aku sempat mau menyerah minggu lalu.', 'id'));
   m.push(verse('b3v', at(3, 20, 12), 'b3', [V.ps107], 'id', { detect: { type: 'answered_prayer', title: 'Klien baru closing', matches_prayer_id: null }, applied: { kind: 'prayer_answered', prayerId: 'p5', created: false, label: 'Answered prayers' } }));
   m.push(me('b4', at(2, 19, 45), 'Jayden finished his first full level in our game today. I stood behind him and nearly cried. Thank You, God.', 'en', 'ph1'));
@@ -65,7 +67,18 @@ function seed() {
     { id: 'w3', date: ymd(at(4, 6)), size: 'small', title: 'Jasmine\'s laugh at breakfast', note: 'Good morning Lord. I want to start today by saying thank You for Jasmine\'s laugh at breakfast.', photo_id: '', source_msg_id: 'b2' }
   );
 }
+// ?demo=1&stones=40 adds made-up wins and answered prayers across this year, to look at the pile.
+function seedStones(n) {
+  const start = new Date(new Date().getFullYear(), 0, 1), span = Math.max(1, Math.floor((Date.now() - start) / DAY));
+  for (let i = 0; i < n; i++) {
+    const d = new Date(start.getTime() + Math.floor((i / n) * span) * DAY + 12 * 36e5), k = [0, 1, 2, 0, 2][i % 5];
+    if (k === 0) prayers.push({ id: 'sp' + i, created: new Date(d - (3 + (i % 40)) * DAY).toISOString(), title: `Sample answered prayer ${i + 1}`, detail: '', status: 'answered', answered_date: ymd(d), answer_note: 'Thank You.', source_msg_id: '' });
+    else wins.push({ id: 'sw' + i, date: ymd(d), size: k === 1 ? 'big' : 'small', title: `Sample ${k === 1 ? 'big' : 'small'} win ${i + 1}`, note: '', photo_id: '', source_msg_id: '' });
+  }
+}
 seed();
+seedStones(Math.min(500, Number(new URLSearchParams(globalThis.location ? location.search : '').get('stones')) || 0));
+let devices = [{ id: 'a1b2c3d4e5f6', device: 'iPhone', created: at(30, 9).toISOString(), current: true }, { id: 'f6e5d4c3b2a1', device: 'iPad', created: at(12, 9).toISOString(), current: false }];
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -79,7 +92,6 @@ function pickVerse(text) {
 }
 
 const handlers = {
-  ping: () => ({ pong: true }),
   getMessages({ before, after, around, date, limit = 50 }) {
     const N = messages.length; let start, end, focusId = null;
     const idx = (id) => messages.findIndex((m) => m.id === id);
@@ -94,8 +106,15 @@ const handlers = {
   },
   getMessage: ({ id }) => clone(find(messages, id)),
   async sendMessage({ text, photo, clientId }) {
-    const row = me(clientId || nid(), new Date(), text, '', photo ? 'ph1' : '');
-    messages.push(row);
+    let row = clientId && find(messages, clientId);
+    if (row) {
+      row.text = text;
+      const had = messages.find((m) => m.role === 'verse' && m.meta && m.meta.reply_to === row.id);
+      if (had) return { message: clone(row), verse: clone(had) };
+    } else {
+      row = me(clientId || nid(), new Date(), text, '', photo ? 'ph1' : '');
+      messages.push(row);
+    }
     await delay(700);
     const res = pickVerse(text);
     const detect = /closing|answered|dijawab/i.test(text) ? { type: 'answered_prayer', title: 'Answered prayer', matches_prayer_id: null }
@@ -116,7 +135,27 @@ const handlers = {
     Object.assign(v, { text: V.isa.text, verse_ref: V.isa.ref, lang: 'en', timestamp: new Date().toISOString(), meta: { reply_to: messageId, verses: [V.isa], detect: { type: 'none' }, applied: null } });
     void user; return { verse: clone(v) };
   },
-  getLists: () => clone({ prayers, wins }),
+  getLists: () => clone({ prayers, wins, v: 2 }),
+  editMessage({ id, text }) {
+    const m = find(messages, id);
+    if (!text && !m.photo_id) throw new Error('Write something first.');
+    m.text = text; return { message: clone(m) };
+  },
+  deleteMessage({ id }) {
+    messages = messages.filter((m) => m.id !== id && !(m.meta && m.meta.reply_to === id));
+    [...prayers, ...wins].forEach((x) => { if (x.source_msg_id === id) x.source_msg_id = ''; });
+    return { deleted: true };
+  },
+  recheckVerse({ verseId }) {
+    const v = find(messages, verseId);
+    v.meta.verses.forEach((x) => { if (!x.checked) Object.assign(x, { text: 'Yahweh has done great things for us, and we are glad.', checked: true }); });
+    v.text = v.meta.verses.map((x) => x.text).join('\n\n');
+    return { verse: clone(v) };
+  },
+  repairVerses: () => ({ fixed: 0, remaining: 0 }),
+  listDevices: () => clone({ devices }),
+  removeDevice({ id }) { devices = devices.filter((d) => d.current || d.id !== id); return clone({ devices }); },
+  registerPasskey: () => ({ saved: true }),
   savePrayer({ id, title, detail }) {
     if (id) { const p = find(prayers, id); Object.assign(p, { title, detail }); return clone(p); }
     const p = { id: nid(), created: new Date().toISOString(), title, detail, status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' };

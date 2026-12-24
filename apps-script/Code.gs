@@ -17,12 +17,12 @@ const SHEET_ID = '1fwvgmnRr7QIULYJ6HnTmd7n1h5aIOVSnugFAR4wRxHw';
 const PHOTOS_FOLDER_ID = '1joa81xFTFNPvVDvy1s6ItFBGkLNT0CGr';
 const MODEL = 'claude-haiku-5-5';
 const MAX_DEVICES = 10;
+const PENDING_MS = 15 * 60 * 1000;
 
 const HEADERS = {
   Messages: ['id', 'timestamp', 'role', 'text', 'photo_id', 'lang', 'verse_ref', 'prayer_or_win_suggestion'],
   Prayers: ['id', 'created', 'title', 'detail', 'status', 'answered_date', 'answer_note', 'source_msg_id'],
-  Wins: ['id', 'date', 'size', 'title', 'note', 'photo_id', 'source_msg_id'],
-  Auth: ['credential_id', 'public_key', 'created', 'device']
+  Wins: ['id', 'date', 'size', 'title', 'note', 'photo_id', 'source_msg_id']
 };
 
 /* ------------------------------------------------------------------ */
@@ -97,15 +97,21 @@ function fail_(msg, code) {
 
 function route_(req) {
   const action = req.action;
-  if (action === 'enroll') return enroll_(req);
+  if (action === 'enroll') return locked_(enroll_, req);
   if (!tokenValid_(req.token)) throw fail_('This device is not authorised. Set it up again.', 'auth');
   const lockedActions = {
     sendMessage: 1, retryVerse: 1, savePrayer: 1, answerPrayer: 1, reopenPrayer: 1, deletePrayer: 1,
-    saveWin: 1, deleteWin: 1, undo: 1, addPrayerFromSuggestion: 1, registerPasskey: 1
+    saveWin: 1, deleteWin: 1, undo: 1, addPrayerFromSuggestion: 1, registerPasskey: 1,
+    editMessage: 1, deleteMessage: 1, recheckVerse: 1, repairVerses: 1, removeDevice: 1
   };
   const fn = {
-    ping: function () { return { pong: true }; },
     registerPasskey: registerPasskey_,
+    listDevices: listDevices_,
+    removeDevice: removeDevice_,
+    editMessage: editMessage_,
+    deleteMessage: deleteMessage_,
+    recheckVerse: recheckVerse_,
+    repairVerses: repairVerses_,
     getMessages: getMessages_,
     getMessage: getMessage_,
     sendMessage: sendMessage_,
@@ -124,12 +130,13 @@ function route_(req) {
     onThisDay: onThisDay_
   }[action];
   if (!fn) throw fail_('Unknown action: ' + action);
-  if (lockedActions[action]) {
-    const lock = LockService.getScriptLock();
-    lock.waitLock(30000);
-    try { return fn(req); } finally { lock.releaseLock(); }
-  }
-  return fn(req);
+  return lockedActions[action] ? locked_(fn, req) : fn(req);
+}
+
+function locked_(fn, req) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return fn(req); } finally { lock.releaseLock(); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -141,15 +148,29 @@ function sha256_(s) {
     .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
 
+// Only a missing property means "no devices". A failed or corrupt read must throw,
+// never look like an empty list (that would sign devices out or overwrite the list).
 function tokenHashes_() {
-  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('TOKEN_HASHES') || '[]'); }
-  catch (e) { return []; }
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty('TOKEN_HASHES');
+    if (raw === null || raw === undefined) return [];
+    const list = JSON.parse(raw);
+    if (Array.isArray(list)) return list;
+  } catch (e) {}
+  throw fail_('The server could not check this device just now. Try again in a moment.');
 }
+
+// A new device stays "pending" for 15 minutes until registerPasskey confirms it.
+function expired_(x) { return !!x.pending && !(Date.now() - Date.parse(x.pending) < PENDING_MS); }
 
 function tokenValid_(token) {
   if (!token || typeof token !== 'string' || token.length < 40) return false;
   const h = sha256_(token);
-  return tokenHashes_().some(function (x) { return x.h === h; });
+  return tokenHashes_().some(function (x) { return x.h === h && !expired_(x); });
+}
+
+function saveDevices_(list) {
+  PropertiesService.getScriptProperties().setProperty('TOKEN_HASHES', JSON.stringify(list));
 }
 
 function enroll_(req) {
@@ -164,21 +185,44 @@ function enroll_(req) {
     throw fail_('That setup code is not correct.');
   }
   const token = [1, 2, 3, 4].map(function () { return Utilities.getUuid().replace(/-/g, ''); }).join('');
-  const list = tokenHashes_();
-  list.push({ h: sha256_(token), device: String(req.device || '').slice(0, 80), created: new Date().toISOString() });
-  while (list.length > MAX_DEVICES) list.shift();
-  props.setProperty('TOKEN_HASHES', JSON.stringify(list));
+  const list = tokenHashes_().filter(function (x) { return !expired_(x); });
+  const now = new Date().toISOString();
+  list.push({ h: sha256_(token), device: String(req.device || '').slice(0, 80), created: now, pending: now });
+  // keep the property small: only unconfirmed entries can be dropped here
+  let extra = list.filter(function (x) { return x.pending; }).length - MAX_DEVICES;
+  saveDevices_(list.filter(function (x) { return !(x.pending && extra-- > 0); }));
   return { token: token };
 }
 
+// Confirms the calling device. MAX_DEVICES applies to confirmed devices only.
 function registerPasskey_(req) {
-  append_('Auth', {
-    credential_id: String(req.credentialId || ''),
-    public_key: String(req.publicKey || ''),
-    created: new Date().toISOString(),
-    device: String(req.device || '').slice(0, 80)
-  });
+  const h = sha256_(req.token);
+  const list = tokenHashes_();
+  const me = list.filter(function (x) { return x.h === h; })[0];
+  if (me && me.pending) {
+    delete me.pending;
+    list.splice(list.indexOf(me), 1);
+    list.push(me);
+    let extra = list.filter(function (x) { return !x.pending; }).length - MAX_DEVICES;
+    saveDevices_(list.filter(function (x) { return x.pending || !(extra-- > 0); }));
+  }
   return { saved: true };
+}
+
+function listDevices_(req) {
+  const h = sha256_(req.token);
+  return {
+    devices: tokenHashes_().filter(function (x) { return !x.pending; }).map(function (x) {
+      return { id: x.h.slice(0, 12), device: x.device, created: x.created, current: x.h === h };
+    })
+  };
+}
+
+function removeDevice_(req) {
+  const id = String(req.id || '');
+  if (id === sha256_(req.token).slice(0, 12)) throw fail_('You cannot remove the device you are using.');
+  saveDevices_(tokenHashes_().filter(function (x) { return x.h.slice(0, 12) !== id; }));
+  return listDevices_(req);
 }
 
 /* ------------------------------------------------------------------ */
@@ -322,10 +366,44 @@ function sendMessage_(req) {
     const rec = { id: id, timestamp: new Date().toISOString(), role: 'me', text: text, photo_id: photoId, lang: '', verse_ref: '', prayer_or_win_suggestion: '' };
     append_('Messages', rec);
     row = rec;
+  } else if (row.role === 'me' && row.text !== text && (text || row.photo_id)) {
+    update_('Messages', row._row, { text: text });
+    row.text = text;
   }
   const out = { message: msgOut_(row) };
   out.verse = makeVerse_(row, req.photo || null);
   return out;
+}
+
+function editMessage_(req) {
+  const row = findById_('Messages', req.id);
+  if (!row || row.role !== 'me') throw fail_('That message was not found.');
+  const text = String(req.text || '').trim();
+  if (!text && !row.photo_id) throw fail_('Write something first.');
+  update_('Messages', row._row, { text: text });
+  row.text = text;
+  return { message: msgOut_(row) };
+}
+
+// Removes an entry and its verse reply. Prayers and wins stay.
+function deleteMessage_(req) {
+  const all = rows_('Messages');
+  const row = all.filter(function (m) { return m.id === req.id; })[0];
+  if (!row) return { deleted: true };
+  if (row.role !== 'me') throw fail_('Only your own entries can be deleted.');
+  ['Prayers', 'Wins'].forEach(function (name) {
+    rows_(name).forEach(function (r) {
+      if (r.source_msg_id === row.id) update_(name, r._row, { source_msg_id: '' });
+    });
+  });
+  const sh = sheet_('Messages');
+  all.filter(function (m) {
+    return m === row || (m.role === 'verse' && (parseMeta_(m.prayer_or_win_suggestion) || {}).reply_to === row.id);
+  }).reverse().forEach(function (m) { sh.deleteRow(m._row); });
+  if (row.photo_id && !rows_('Wins').some(function (w) { return w.photo_id === row.photo_id; })) {
+    try { DriveApp.getFileById(row.photo_id).setTrashed(true); } catch (e) { /* the entry is deleted either way */ }
+  }
+  return { deleted: true };
 }
 
 function retryVerse_(req) {
@@ -349,32 +427,40 @@ function makeVerse_(userRow, photoB64) {
     const m = parseMeta_(existing.prayer_or_win_suggestion);
     if (!m.error) return msgOut_(existing);
   }
-  let verseRow;
+  let verseRow, meta = null;
   try {
     let b64 = photoB64;
     if (!b64 && userRow.photo_id) { try { b64 = photoBase64_(userRow.photo_id).base64; } catch (e) { b64 = null; } }
     const res = askClaude_(userRow, all, b64);
     const detect = res.detect || { type: 'none' };
-    const meta = { reply_to: userRow.id, verses: res.verses, detect: detect, applied: null, undone: false };
+    meta = { reply_to: userRow.id, verses: res.verses, detect: detect, applied: null, undone: false };
     verseRow = {
       id: existing ? existing.id : newId_(), timestamp: new Date().toISOString(), role: 'verse',
-      text: res.verses.map(function (v) { return v.text; }).join('\n\n'),
+      text: joinTexts_(res.verses),
       photo_id: '', lang: res.lang,
       verse_ref: res.verses.map(function (v) { return v.ref; }).join(' | '),
-      prayer_or_win_suggestion: ''
+      prayer_or_win_suggestion: JSON.stringify(meta)
     };
-    meta.applied = applyDetect_(detect, userRow);
-    verseRow.prayer_or_win_suggestion = JSON.stringify(meta);
     update_('Messages', findById_('Messages', userRow.id)._row, { lang: res.lang });
   } catch (err) {
+    meta = null;
     verseRow = {
       id: existing ? existing.id : newId_(), timestamp: new Date().toISOString(), role: 'verse',
       text: '', photo_id: '', lang: '', verse_ref: '',
       prayer_or_win_suggestion: JSON.stringify({ reply_to: userRow.id, error: String((err && err.message) || err).slice(0, 300) })
     };
   }
-  if (existing) update_('Messages', existing._row, verseRow);
-  else append_('Messages', verseRow);
+  let rowNum = existing && existing._row;
+  if (existing) update_('Messages', rowNum, verseRow);
+  else rowNum = append_('Messages', verseRow);
+  // File only after the reply is saved, so a retry can never file the same thing twice.
+  if (meta) {
+    try {
+      meta.applied = applyDetect_(meta.detect, userRow);
+      verseRow.prayer_or_win_suggestion = JSON.stringify(meta);
+      update_('Messages', rowNum, { prayer_or_win_suggestion: verseRow.prayer_or_win_suggestion });
+    } catch (e) { /* the reply stays; nothing is filed again */ }
+  }
   return msgOut_(verseRow);
 }
 
@@ -387,8 +473,8 @@ const SYSTEM_PROMPT = [
   '',
   'RULES',
   '1. NEVER speak as God or in God\'s voice. No "My child", no "I am with you", no first-person divine speech, no prophecy, no personal commentary, no advice, no greeting, no explanation. Do not write anything except the tool call described in rule 5.',
-  '2. Reply ONLY with 1 or 2 Bible verses that fit what he wrote and strengthen him (comfort, hope, wisdom, thanksgiving, repentance, as fits). Prefer verses that are not the same as ones shown to him recently.',
-  '3. Language: if his entry is mainly Indonesian, use the Indonesian Terjemahan Baru (TB) and Indonesian book names (for example "Matius 11:28", "Mazmur 23:1-3"). If mainly English, use English and English book names (for example "Matthew 11:28") and the World English Bible wording. If the entry is a photo with no text, use English.',
+  '2. Reply ONLY with 1 or 2 Bible verses that fit what he wrote and strengthen him (comfort, hope, wisdom, thanksgiving, repentance, as fits). Do not use any reference listed under ALREADY SHOWN again unless nothing else fits.',
+  '3. Language: if his entry is mainly Indonesian, use the Indonesian Terjemahan Baru (TB) and Indonesian book names (for example "Matius 11:28", "Mazmur 23:1-3"). If mainly English, use English and English book names (for example "Matthew 11:28") and the World English Bible wording. If the entry is a photo with no text, use English. In TB the psalm heading counts as verse 1, so psalm verse numbers follow the printed Terjemahan Baru.',
   '4. Quote verses exactly as written in that translation. If you are not sure of the exact wording, pick a different, well-known verse you are sure of. Keep each quotation to at most 3 verses.',
   '5. Answer by calling the reply_with_verses tool. Do not write any other text.',
   '',
@@ -470,6 +556,14 @@ function askClaude_(userRow, allMsgs, photoB64) {
   const prayers = rows_('Prayers').filter(function (p) { return p.status === 'praying'; })
     .map(function (p) { return '- ' + p.id + ': ' + p.title; }).join('\n');
 
+  const shown = [];
+  for (let i = allMsgs.length - 1; i >= 0 && shown.length < 40; i--) {
+    if (allMsgs[i].role !== 'verse') continue;
+    allMsgs[i].verse_ref.split(' | ').forEach(function (r) {
+      if (r && shown.length < 40 && shown.indexOf(r) < 0) shown.push(r);
+    });
+  }
+
   const content = [];
   if (photoB64) {
     content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: String(photoB64).replace(/^data:[^,]*,/, '') } });
@@ -477,6 +571,7 @@ function askClaude_(userRow, allMsgs, photoB64) {
   content.push({
     type: 'text',
     text: 'RECENT ENTRIES (oldest first):\n' + (hist || '(none)') +
+      '\n\nALREADY SHOWN (do not use these again):\n' + (shown.join('; ') || '(none)') +
       '\n\nOPEN PRAYERS:\n' + (prayers || '(none)') +
       '\n\nNEW ENTRY (' + today_() + '):\n' + (userRow.text || '(photo only)') +
       '\n\nAnswer by calling the reply_with_verses tool only.'
@@ -499,8 +594,6 @@ function askClaude_(userRow, allMsgs, photoB64) {
     try { detail = JSON.parse(body).error.message; } catch (e) {}
     throw fail_('Anthropic API error ' + code + ': ' + detail);
   }
-  try { console.log(String(body).slice(0, 500)); } catch (e) {}
-  Logger.log(String(body).slice(0, 500));
   let parsed;
   try { parsed = parseClaudeBody_(body); }
   catch (e) { throw fail_(e.message); }
@@ -510,8 +603,7 @@ function askClaude_(userRow, allMsgs, photoB64) {
   }).filter(function (v) { return v.ref && v.text; });
   if (!parsed.verses.length) throw fail_('the reply had no usable verses');
   parsed.lang = parsed.lang === 'id' ? 'id' : 'en';
-  if (parsed.lang === 'en') exactWeb_(parsed.verses);
-  else parsed.verses.forEach(function (v) { v.translation = 'TB'; });
+  exact_(parsed.verses, parsed.lang);
   const d = parsed.detect || {};
   if (['prayer_request', 'answered_prayer', 'big_win', 'small_win'].indexOf(d.type) < 0) d.type = 'none';
   d.title = String(d.title || '').slice(0, 120);
@@ -520,21 +612,225 @@ function askClaude_(userRow, allMsgs, photoB64) {
   return parsed;
 }
 
-// Replace model text with the exact World English Bible text when bible-api.com answers.
-function exactWeb_(verses) {
-  verses.forEach(function (v) { v.translation = 'WEB'; });
+/* ------------------------------------------------------------------ */
+/* Exact verse text                                                    */
+/* ------------------------------------------------------------------ */
+
+const TB_BOOKS = ('Kejadian|Keluaran|Imamat|Bilangan|Ulangan|Yosua|Hakim-hakim|Rut|1 Samuel|2 Samuel|1 Raja-raja|2 Raja-raja|' +
+  '1 Tawarikh|2 Tawarikh|Ezra|Nehemia|Ester|Ayub|Mazmur|Amsal|Pengkhotbah|Kidung Agung|Yesaya|Yeremia|Ratapan|Yehezkiel|Daniel|' +
+  'Hosea|Yoel|Amos|Obaja|Yunus|Mikha|Nahum|Habakuk|Zefanya|Hagai|Zakharia|Maleakhi|Matius|Markus|Lukas|Yohanes|Kisah Para Rasul|' +
+  'Roma|1 Korintus|2 Korintus|Galatia|Efesus|Filipi|Kolose|1 Tesalonika|2 Tesalonika|1 Timotius|2 Timotius|Titus|Filemon|Ibrani|' +
+  'Yakobus|1 Petrus|2 Petrus|1 Yohanes|2 Yohanes|3 Yohanes|Yudas|Wahyu').split('|');
+const PSALMS = 19;
+
+// Sets translation, text and checked on each verse. The wording passed in is only used
+// to find the right psalm verse; it is never kept. Never throws.
+function exact_(verses, lang) {
+  const said = verses.map(function (v) { return v.text; });
+  verses.forEach(function (v) { v.translation = lang === 'id' ? 'TB' : 'WEB'; v.text = ''; v.checked = false; });
   try {
-    const reqs = verses.map(function (v) {
-      return { url: 'https://bible-api.com/' + encodeURIComponent(v.ref) + '?translation=web', muteHttpExceptions: true };
-    });
-    const res = UrlFetchApp.fetchAll(reqs);
-    res.forEach(function (r, i) {
-      if (r.getResponseCode() !== 200) return;
-      const j = JSON.parse(r.getContentText());
-      const t = String(j.text || '').replace(/\s+/g, ' ').trim();
-      if (t) verses[i].text = t;
-    });
-  } catch (e) { /* keep the model's text */ }
+    if (lang === 'id') exactTb_(verses, said);
+    else exactWeb_(verses);
+  } catch (e) { /* unchecked: only the reference is shown */ }
+}
+
+// Response bodies, '' for anything that failed.
+function fetchEach_(urls) {
+  if (!urls.length) return [];
+  try {
+    return UrlFetchApp.fetchAll(urls.map(function (u) { return { url: u, muteHttpExceptions: true }; }))
+      .map(function (r) { return r.getResponseCode() === 200 ? r.getContentText() : ''; });
+  } catch (e) {
+    return urls.map(function () { return ''; });
+  }
+}
+
+function clean_(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+
+// World English Bible from bible-api.com.
+function exactWeb_(verses) {
+  fetchEach_(verses.map(function (v) {
+    return 'https://bible-api.com/' + encodeURIComponent(v.ref) + '?translation=web';
+  })).forEach(function (body, i) {
+    let t = '';
+    try { t = clean_(JSON.parse(body).text); } catch (e) {}
+    if (t) { verses[i].text = t; verses[i].checked = true; }
+  });
+}
+
+function parseRef_(ref) {
+  const m = String(ref).trim().match(/^(.+?)\s+(\d+):(\d+)(?:\s*[-–]\s*(\d+))?$/);
+  if (!m) return null;
+  const key = function (s) { return s.toLowerCase().replace(/[.\s]+/g, ''); };
+  const name = key(m[1]) === 'kisahrasul' ? 'kisahpararasul' : key(m[1]);
+  let book = 0;
+  TB_BOOKS.forEach(function (b, i) { if (key(b) === name) book = i + 1; });
+  const from = Number(m[3]), to = Number(m[4] || m[3]);
+  if (!book || to < from || to - from > 200) return null;
+  return { name: m[1], book: book, chap: Number(m[2]), from: from, to: to };
+}
+
+// SABDA XML to { 'chapter:verse' (printed TB numbering): text }.
+// SABDA may number like English Bibles and put the printed number in the text as (34-2).
+function parseSabda_(xml, chap) {
+  const map = {};
+  const c = (xml.match(/<chap>\s*(\d+)/) || [])[1] || chap;
+  const ent = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'" };
+  function add(k, t) { t = clean_(t); if (t) map[k] = map[k] ? map[k] + ' ' + t : t; }
+  (xml.match(/<verse>[\s\S]*?<\/verse>/g) || []).forEach(function (block) {
+    const n = block.match(/<number>\s*(\d+)\s*<\/number>/), t = block.match(/<text>([\s\S]*?)<\/text>/);
+    if (!n || !t) return;
+    const parts = t[1].replace(/&(amp|lt|gt|quot|#39|apos);/g, function (_, e) { return ent[e]; })
+      .split(/\((\d+)-(\d+)\)\s*/);
+    add(c + ':' + n[1], parts[0]);
+    for (let i = 1; i < parts.length; i += 3) add(parts[i] + ':' + parts[i + 1], parts[i + 2]);
+  });
+  return map;
+}
+
+function words_(s) {
+  return String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(function (w, i, a) { return w && a.indexOf(w) === i; });
+}
+
+// Psalm headings count as a verse in TB, so a single psalm reference can be off by one or two.
+function psalmVerse_(map, ref, said) {
+  const mine = words_(said);
+  function score(n) {
+    const theirs = words_(map[ref.chap + ':' + n]);
+    return mine.length ? mine.filter(function (w) { return theirs.indexOf(w) >= 0; }).length / mine.length : 0;
+  }
+  const given = score(ref.from);
+  let best = ref.from, top = 0;
+  [-1, 1, 2].forEach(function (d) {
+    const s = score(ref.from + d);
+    if (s > top) { top = s; best = ref.from + d; }
+  });
+  return top >= 0.5 && top - given >= 0.25 ? best : ref.from;
+}
+
+// Terjemahan Baru: SABDA first, bolls.life for whatever SABDA did not give.
+function exactTb_(verses, said) {
+  const refs = verses.map(function (v) { return parseRef_(v.ref); });
+  const chapters = {};
+  refs.forEach(function (p) {
+    if (!p) return;
+    const k = p.book + ':' + p.chap;
+    const c = chapters[k] || (chapters[k] = { book: p.book, chap: p.chap, need: [], map: {} });
+    for (let n = p.from; n <= p.to; n++) c.need.push(p.chap + ':' + n);
+  });
+  const list = Object.keys(chapters).map(function (k) { return chapters[k]; });
+  fetchEach_(list.map(function (c) {
+    const passage = TB_BOOKS[c.book - 1].toLowerCase() + ' ' + c.chap;
+    return 'https://alkitab.sabda.org/api/passage.php?passage=' + encodeURIComponent(passage) + '&ver=tb';
+  })).forEach(function (body, i) { list[i].map = parseSabda_(body, list[i].chap); });
+  const rest = list.filter(function (c) { return c.need.some(function (k) { return !c.map[k]; }); });
+  fetchEach_(rest.map(function (c) {
+    return 'https://bolls.life/get-text/TB/' + c.book + '/' + c.chap + '/';
+  })).forEach(function (body, i) {
+    const c = rest[i];
+    try {
+      JSON.parse(body).forEach(function (x) {
+        const k = c.chap + ':' + x.verse;
+        const t = clean_(String(x.text || '').replace(/<[^>]*>/g, ' '));
+        if (!c.map[k] && t) c.map[k] = t;
+      });
+    } catch (e) {}
+  });
+  refs.forEach(function (p, i) {
+    if (!p) return;
+    const map = chapters[p.book + ':' + p.chap].map;
+    if (p.book === PSALMS && p.from === p.to) {
+      const n = psalmVerse_(map, p, said[i]);
+      if (n !== p.from) { p.from = p.to = n; verses[i].ref = p.name + ' ' + p.chap + ':' + n; }
+    }
+    const out = [];
+    for (let n = p.from; n <= p.to; n++) {
+      if (!map[p.chap + ':' + n]) return;
+      out.push(map[p.chap + ':' + n]);
+    }
+    verses[i].text = out.join(' ');
+    verses[i].checked = true;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Re-check stored verses (no AI call)                                 */
+/* ------------------------------------------------------------------ */
+
+function joinTexts_(verses) {
+  return verses.map(function (v) { return v.text; }).filter(Boolean).join('\n\n');
+}
+
+function storedVerses_(row, meta) {
+  if (meta.verses && meta.verses.length) return meta.verses;
+  const texts = row.text.split('\n\n');
+  return row.verse_ref.split(' | ').filter(Boolean).map(function (ref, i) {
+    return { ref: ref, text: texts[i] || '', translation: row.lang === 'id' ? 'TB' : 'WEB' };
+  });
+}
+
+function lookAgain_(row, old) {
+  const fresh = old.map(function (v) { return { ref: v.ref, text: v.text }; });
+  exact_(fresh, row.lang);
+  return fresh;
+}
+
+function saveVerses_(row, meta, old, verses) {
+  if (!meta.was && old.some(function (v) { return !('checked' in v); })) {
+    meta.was = old.map(function (v) { return { ref: v.ref, text: v.text }; });
+  }
+  meta.verses = verses;
+  const patch = {
+    text: joinTexts_(verses),
+    verse_ref: verses.map(function (v) { return v.ref; }).join(' | '),
+    prayer_or_win_suggestion: JSON.stringify(meta)
+  };
+  update_('Messages', row._row, patch);
+  Object.keys(patch).forEach(function (k) { row[k] = patch[k]; });
+}
+
+function recheckVerse_(req) {
+  const row = findById_('Messages', req.verseId);
+  if (!row || row.role !== 'verse') throw fail_('That reply was not found.');
+  const meta = parseMeta_(row.prayer_or_win_suggestion) || {};
+  if (meta.error) return { verse: msgOut_(row) };
+  const old = storedVerses_(row, meta);
+  const fresh = lookAgain_(row, old);
+  const merged = old.map(function (v, i) { return fresh[i].checked ? fresh[i] : v; });
+  if (fresh.some(function (v) { return v.checked; })) saveVerses_(row, meta, old, merged);
+  const out = msgOut_(row);
+  out.meta = meta;
+  // failed lookups stay as stored; only the answer says they are unchecked
+  meta.verses = merged.map(function (v) {
+    return v.checked ? v : { ref: v.ref, text: v.text, translation: v.translation, checked: false };
+  });
+  return { verse: out };
+}
+
+function repairVerses_() {
+  const cache = CacheService.getScriptCache();
+  // rows that failed lately go to the back of the queue so they never block the others
+  let failed = [];
+  try { failed = JSON.parse(cache.get('repair_failed') || '[]'); } catch (e) {}
+  const todo = [];
+  rows_('Messages').forEach(function (row) {
+    if (row.role !== 'verse') return;
+    const meta = parseMeta_(row.prayer_or_win_suggestion) || {};
+    if (meta.error) return;
+    const old = storedVerses_(row, meta);
+    if (old.some(function (v) { return !('checked' in v); })) todo.push({ row: row, meta: meta, old: old });
+  });
+  todo.sort(function (a, b) { return failed.indexOf(a.row.id) - failed.indexOf(b.row.id); });
+  let fixed = 0;
+  todo.slice(0, 8).forEach(function (t) {
+    const fresh = lookAgain_(t.row, t.old);
+    failed = failed.filter(function (id) { return id !== t.row.id; });
+    if (!t.old.every(function (v, i) { return 'checked' in v || fresh[i].checked; })) { failed.push(t.row.id); return; }
+    saveVerses_(t.row, t.meta, t.old, t.old.map(function (v, i) { return 'checked' in v ? v : fresh[i]; }));
+    fixed++;
+  });
+  cache.put('repair_failed', JSON.stringify(failed.slice(-500)), 21600);
+  return { fixed: fixed, remaining: todo.length - fixed };
 }
 
 /* ------------------------------------------------------------------ */
@@ -543,24 +839,25 @@ function exactWeb_(verses) {
 
 function applyDetect_(detect, userRow) {
   const t = detect.type;
+  const day = localDate_(userRow.timestamp); // the day it was written, even if filed on a later retry
   const title = detect.title || String(userRow.text || '').slice(0, 60) || 'Photo';
   if (t === 'answered_prayer') {
     const open = detect.matches_prayer_id ? findById_('Prayers', detect.matches_prayer_id) : null;
     if (open && open.status === 'praying') {
-      update_('Prayers', open._row, { status: 'answered', answered_date: today_(), answer_note: userRow.text });
+      update_('Prayers', open._row, { status: 'answered', answered_date: day, answer_note: userRow.text });
       return { kind: 'prayer_answered', prayerId: open.id, created: false, label: 'Answered prayers' };
     }
     const id = newId_();
     append_('Prayers', {
       id: id, created: userRow.timestamp, title: title, detail: '', status: 'answered',
-      answered_date: today_(), answer_note: userRow.text, source_msg_id: userRow.id
+      answered_date: day, answer_note: userRow.text, source_msg_id: userRow.id
     });
     return { kind: 'prayer_answered', prayerId: id, created: true, label: 'Answered prayers' };
   }
   if (t === 'big_win' || t === 'small_win') {
     const id = newId_();
     const size = t === 'big_win' ? 'big' : 'small';
-    append_('Wins', { id: id, date: today_(), size: size, title: title, note: userRow.text, photo_id: userRow.photo_id || '', source_msg_id: userRow.id });
+    append_('Wins', { id: id, date: day, size: size, title: title, note: userRow.text, photo_id: userRow.photo_id || '', source_msg_id: userRow.id });
     return { kind: 'win', winId: id, label: size === 'big' ? 'Big wins' : 'Small wins' };
   }
   return null;
@@ -619,7 +916,7 @@ function wOut_(r) {
 }
 
 function getLists_() {
-  return { prayers: rows_('Prayers').map(pOut_), wins: rows_('Wins').map(wOut_) };
+  return { prayers: rows_('Prayers').map(pOut_), wins: rows_('Wins').map(wOut_), v: 2 };
 }
 
 function savePrayer_(req) {
@@ -722,11 +1019,13 @@ function onThisDay_(req) {
     const d = localDate_(m.timestamp);
     if (d >= today) return;
     const p = d.split('-').map(Number);
-    const sameDay = p[2] === parts[2];
-    const sameMonthDay = p[1] === parts[1] && p[2] === parts[2];
-    if (sameDay || sameMonthDay) out.push({ id: m.id, date: d, text: m.text, photo_id: m.photo_id });
+    if (p[2] === parts[2]) out.push({ id: m.id, date: d, text: m.text, photo_id: m.photo_id });
   });
-  out.sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+  // whole years first (newest year first), then months (newest first)
+  const md = today.slice(5);
+  out.sort(function (a, b) {
+    return ((b.date.slice(5) === md) - (a.date.slice(5) === md)) || (a.date < b.date ? 1 : -1);
+  });
   const seen = {};
   const picked = out.filter(function (x) { if (seen[x.date] >= 2) return false; seen[x.date] = (seen[x.date] || 0) + 1; return true; });
   return { entries: picked.slice(0, 6) };

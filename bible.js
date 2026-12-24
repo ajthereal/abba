@@ -22,8 +22,7 @@ const BOOKS = [
   ['1PE', '1 Peter', '1 Petrus'], ['2PE', '2 Peter', '2 Petrus'], ['1JN', '1 John', '1 Yohanes'],
   ['2JN', '2 John', '2 Yohanes'], ['3JN', '3 John', '3 Yohanes'], ['JUD', 'Jude', 'Yudas'], ['REV', 'Revelation', 'Wahyu']
 ];
-const ALIASES = { psalm: 'PSA', mazmur: 'PSA', 'song of songs': 'SNG', 'songs of solomon': 'SNG',
-  'kisah rasul': 'ACT', 'kisah para rasul': 'ACT', 'revelation of john': 'REV', filipi: 'PHP', 'filipi': 'PHP' };
+const ALIASES = { psalm: 'PSA', 'song of songs': 'SNG', 'songs of solomon': 'SNG', 'kisah rasul': 'ACT', 'revelation of john': 'REV' };
 const key = (s) => s.toLowerCase().replace(/[.\s]+/g, '');
 const INDEX = {};
 for (const [code, en, id] of BOOKS) { INDEX[key(en)] = code; INDEX[key(id)] = code; }

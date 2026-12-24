@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'">
 <title>Abba</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141513" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12191C" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -14,67 +15,67 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<link rel="preload" href="fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-talk" viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 3.5V16h-.5A1.5 1.5 0 0 1 4 14.5z"/></symbol>
-  <symbol id="i-pray" viewBox="0 0 24 24"><path d="M12 20.5c-4.5-3-7.5-5.6-7.5-9A4.2 4.2 0 0 1 12 8.6a4.2 4.2 0 0 1 7.5 2.9c0 3.4-3 6-7.5 9z"/></symbol>
-  <symbol id="i-ans" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.3 2.4 2.4 4.6-5"/></symbol>
-  <symbol id="i-win" viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.7-4.8 2.7 1-5.4-4-3.8 5.4-.7z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
   <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="13" rx="2.5"/><circle cx="12" cy="12.5" r="3.4"/><path d="M8.5 6 9.6 4h4.8l1.1 2"/></symbol>
-  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></symbol>
-  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="2.8"/></symbol>
 </svg>
 
-<div id="app" data-view="talk" data-panel="prayers" hidden>
-  <header id="top">
-    <h1 class="brand">Abba</h1>
-    <button class="icon-btn" id="btn-search" aria-label="Search"><svg class="ic"><use href="#i-search"/></svg></button>
-  </header>
-
-  <nav id="nav" aria-label="Sections">
-    <button class="nav-btn nav-talk" data-go="talk"><svg class="ic"><use href="#i-talk"/></svg><span>Talk</span></button>
-    <button class="nav-btn nav-prayers" data-go="prayers"><svg class="ic"><use href="#i-pray"/></svg><span>Prayers</span></button>
-    <button class="nav-btn nav-answered" data-go="answered"><svg class="ic"><use href="#i-ans"/></svg><span>Answered</span></button>
-    <button class="nav-btn nav-wins" data-go="wins"><svg class="ic"><use href="#i-win"/></svg><span>Wins</span></button>
-  </nav>
-
-  <main id="chat" aria-label="Talk">
-    <div id="otd" hidden></div>
-    <div id="scroller">
-      <div id="list"></div>
-    </div>
-    <button id="to-latest" hidden>Back to latest <svg class="ic"><use href="#i-down"/></svg></button>
+<div id="app" data-view="talk" data-panel="praying" hidden>
+  <main id="talk" aria-label="Talk">
+    <header class="top"><h1 id="today" class="date"></h1><button type="button" class="ib" data-search aria-label="Search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button></header>
+    <div id="talk-notice" class="notice bar-notice" hidden></div>
+    <div id="scroller" data-scroll><div id="list"></div></div>
+    <button type="button" id="to-latest" class="btn" hidden>Back to latest</button>
     <form id="composer" autocomplete="off">
-      <div id="preview" hidden><img alt=""><button type="button" id="photo-remove" aria-label="Remove photo"><svg class="ic"><use href="#i-x"/></svg></button></div>
-      <div class="row">
-        <button type="button" class="icon-btn" id="btn-photo" aria-label="Add a photo"><svg class="ic"><use href="#i-photo"/></svg></button>
-        <input type="file" id="file" accept="image/*" hidden>
-        <textarea id="input" rows="1" placeholder="Tell Him anything" enterkeyhint="enter" aria-label="Message"></textarea>
-        <button type="submit" id="btn-send" class="send" aria-label="Send" disabled><svg class="ic"><use href="#i-send"/></svg></button>
+      <div class="w-top"><button type="button" class="ib" id="w-close" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <p id="draft-status" role="status"></p>
+      <div class="box">
+        <div id="preview" hidden><img alt="Photo to send"><button type="button" id="photo-remove" aria-label="Remove photo"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <textarea id="input" rows="1" placeholder="Tell Him anything" enterkeyhint="enter" aria-label="Tell Him anything"></textarea>
+        <button type="button" class="ib river" id="btn-photo" aria-label="Add a photo"><svg class="ic" aria-hidden="true"><use href="#i-photo"/></svg></button>
+        <button type="submit" id="btn-send" class="btn primary" disabled>Send</button>
       </div>
+      <input type="file" id="file" accept="image/*" hidden>
     </form>
   </main>
 
-  <aside id="panel" aria-label="Lists">
-    <div id="panel-head"></div>
-    <div id="panel-body"></div>
-  </aside>
+  <div id="side">
+    <nav id="side-tabs" aria-label="Lists">
+      <button type="button" class="tab" data-go="praying">Praying<span aria-hidden="true"></span></button>
+      <button type="button" class="tab" data-go="remember">Remember<span aria-hidden="true"></span></button>
+    </nav>
+    <section id="praying" aria-label="Praying">
+      <header class="top"><h1>Praying</h1><button type="button" class="ib" data-search aria-label="Search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button></header>
+      <div class="scroll" id="praying-body" data-scroll></div>
+      <div class="bar"><button type="button" id="add-prayer">Add a prayer</button></div>
+    </section>
+    <section id="remember" aria-label="Remember">
+      <header class="top"><h1>Remember</h1><button type="button" class="ib" data-search aria-label="Search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button></header>
+      <div class="scroll" id="remember-body" data-scroll></div>
+      <div class="bar"><button type="button" id="add-win">Add a win</button></div>
+    </section>
+  </div>
+
+  <nav id="nav" aria-label="Sections">
+    <button type="button" class="tab" data-go="talk">Talk<span aria-hidden="true"></span></button>
+    <button type="button" class="tab" data-go="praying">Praying<span aria-hidden="true"></span></button>
+    <button type="button" class="tab" data-go="remember">Remember<span aria-hidden="true"></span></button>
+  </nav>
 </div>
 
 <div id="overlay" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 
-<section id="gate" class="gate" hidden></section>
+<section id="gate" hidden></section>
 
-<noscript><p style="padding:2rem;font-family:sans-serif">Abba needs JavaScript.</p></noscript>
+<noscript><p>Abba needs JavaScript.</p></noscript>
 <script type="module" src="app.js"></script>
 </body>
 </html>
