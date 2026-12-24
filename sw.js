@@ -1,5 +1,5 @@
 // App shell only, so Abba opens and he can write without a connection. Never touches the backend.
-const VERSION = 'abba-v2';
+const VERSION = 'abba-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'core.js', 'talk.js', 'remember.js', 'pile.js', 'sheets.js', 'more.js', 'store.js',
   'auth.js', 'api.js', 'bible.js', 'config.js', 'manifest.webmanifest', 'fonts/hanken-grotesk.woff2', 'fonts/gentium-book-plus.woff2',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];

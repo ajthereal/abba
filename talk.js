@@ -46,21 +46,21 @@ function verseHtml(v, replyId) {
 }
 
 function entryHtml(m, verse) {
-  return `<article class="entry" id="m-${esc(m.id)}"><div class="said"><div class="when"><span>${esc(timeLabel(m.timestamp))}</span><button type="button" class="ib dots" data-menu="${esc(m.id)}" aria-label="Entry options">${icon('dots')}</button></div>
-    ${m.photo_id ? photoTag(m.photo_id) : ''}${m.text ? `<p class="words">${esc(m.text)}</p>` : ''}</div>${verse ? verseHtml(verse, m.id) : ''}</article>`;
+  return `<article class="entry" id="m-${esc(m.id)}"><div class="said">
+    ${m.photo_id ? photoTag(m.photo_id) : ''}${m.text ? `<p class="words">${esc(m.text)}</p>` : ''}<div class="when"><button type="button" class="ib dots" data-menu="${esc(m.id)}" aria-label="Entry options">${icon('dots')}</button><span>${esc(timeLabel(m.timestamp))}</span></div></div>${verse ? verseHtml(verse, m.id) : ''}</article>`;
 }
 function unsentHtml(it) {
-  let note;
-  if (it.state !== 'failed') note = '<p class="quiet-text" role="status">Sending…</p>';
-  else {
+  let note = '', row = '<p class="when" role="status">Sending…</p>';
+  if (it.state === 'failed') {
+    row = `<div class="when"><span>${esc(timeLabel(it.at))}</span></div>`;
     const kept = it.kept !== false || DEMO;
     const text = it.code === 'network' || it.code === 'timeout'
       ? (kept ? "Not sent yet. It's kept on this device and will go when you're back online." : "Not sent yet, and it couldn't be kept on this device. Copy it before you leave.")
       : `Not sent (${it.error}).${kept ? '' : " It couldn't be kept on this device. Copy it before you leave."}`;
     note = `<div class="notice"><p>${esc(text)}</p><div class="actions"><button type="button" class="btn" data-send="${esc(it.clientId)}">Send now</button><button type="button" class="btn" data-unsend="${esc(it.clientId)}">Edit</button></div></div>`;
   }
-  return `<article class="entry unsent" id="m-${esc(it.clientId)}"><div class="said"><div class="when"><span>${esc(timeLabel(it.at))}</span></div>
-    ${it.photo ? `<button type="button" class="photo" data-view-photo aria-label="Open photo"><img src="${esc(it.photo)}" alt="Photo"></button>` : ''}${it.text ? `<p class="words">${esc(it.text)}</p>` : ''}</div>${note}</article>`;
+  return `<article class="entry unsent" id="m-${esc(it.clientId)}"><div class="said">
+    ${it.photo ? `<button type="button" class="photo" data-view-photo aria-label="Open photo"><img src="${esc(it.photo)}" alt="Photo"></button>` : ''}${it.text ? `<p class="words">${esc(it.text)}</p>` : ''}${row}</div>${note}</article>`;
 }
 
 /* ---------- rendering ---------- */
