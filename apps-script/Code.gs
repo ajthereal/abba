@@ -21,7 +21,7 @@ const PENDING_MS = 15 * 60 * 1000;
 
 const HEADERS = {
   Messages: ['id', 'timestamp', 'role', 'text', 'photo_id', 'lang', 'verse_ref', 'prayer_or_win_suggestion'],
-  Prayers: ['id', 'created', 'title', 'detail', 'status', 'answered_date', 'answer_note', 'source_msg_id'],
+  Prayers: ['id', 'created', 'title', 'detail', 'status', 'answered_date', 'answer_note', 'source_msg_id', 'due', 'history'],
   Wins: ['id', 'date', 'size', 'title', 'note', 'photo_id', 'source_msg_id']
 };
 
@@ -40,13 +40,15 @@ function setup() {
     let sh = ss.getSheetByName(name);
     if (!sh) { sh = ss.insertSheet(name); Logger.log('Created tab ' + name); }
     const want = HEADERS[name];
+    cols_(sh, want.length);
     const have = sh.getRange(1, 1, 1, want.length).getValues()[0];
-    const empty = have.every(function (v) { return v === ''; });
-    if (empty) {
+    // blank, or a tab from before some columns were added: fill in what is missing
+    const fits = have.every(function (v, i) { return v === want[i] || have.slice(i).every(function (x) { return x === ''; }); });
+    if (!fits) {
+      problems.push('Tab ' + name + ' has different headers than expected: ' + have.join(', '));
+    } else if (have.join('|') !== want.join('|')) {
       sh.getRange(1, 1, 1, want.length).setValues([want]);
       Logger.log('Wrote headers for ' + name);
-    } else if (have.join('|') !== want.join('|')) {
-      problems.push('Tab ' + name + ' has different headers than expected: ' + have.join(', '));
     }
     sh.setFrozenRows(1);
     // plain text columns so ISO dates and ids are never auto-converted
@@ -101,7 +103,7 @@ function route_(req) {
   if (!tokenValid_(req.token)) throw fail_('This device is not authorised. Set it up again.', 'auth');
   const lockedActions = {
     sendMessage: 1, retryVerse: 1, savePrayer: 1, answerPrayer: 1, reopenPrayer: 1, deletePrayer: 1,
-    saveWin: 1, deleteWin: 1, undo: 1, addPrayerFromSuggestion: 1, registerPasskey: 1,
+    passPrayer: 1, saveWin: 1, deleteWin: 1, undo: 1, addPrayerFromSuggestion: 1, registerPasskey: 1,
     editMessage: 1, deleteMessage: 1, recheckVerse: 1, repairVerses: 1, removeDevice: 1
   };
   const fn = {
@@ -120,6 +122,7 @@ function route_(req) {
     savePrayer: savePrayer_,
     answerPrayer: answerPrayer_,
     reopenPrayer: reopenPrayer_,
+    passPrayer: passPrayer_,
     deletePrayer: deletePrayer_,
     saveWin: saveWin_,
     deleteWin: deleteWin_,
@@ -232,7 +235,25 @@ function removeDevice_(req) {
 function sheet_(name) {
   const sh = SpreadsheetApp.openById(SHEET_ID).getSheetByName(name);
   if (!sh) throw fail_('Tab "' + name + '" is missing. Run setup() in Apps Script.');
+  cols_(sh, HEADERS[name].length);
   return sh;
+}
+
+// A trimmed tab can have fewer columns than we now use.
+function cols_(sh, n) {
+  const have = sh.getMaxColumns();
+  if (have < n) sh.insertColumnsAfter(have, n - have);
+}
+
+// Names columns added since setup() was last run, so it does not need running again.
+function heads_(name) {
+  const sh = sheet_(name);
+  const want = HEADERS[name];
+  const have = sh.getRange(1, 1, 1, want.length).getValues()[0];
+  for (let i = want.length - 1; i >= 0 && have[i] === ''; i--) {
+    sh.getRange(1, i + 1, sh.getMaxRows(), 1).setNumberFormat('@');
+    sh.getRange(1, i + 1).setValue(want[i]).setFontWeight('bold');
+  }
 }
 
 function norm_(v) {
@@ -909,27 +930,43 @@ function addPrayerFromSuggestion_(req) {
 
 function pOut_(r) {
   return { id: r.id, created: r.created, title: r.title, detail: r.detail, status: r.status,
-    answered_date: r.answered_date, answer_note: r.answer_note, source_msg_id: r.source_msg_id };
+    answered_date: r.answered_date, answer_note: r.answer_note, source_msg_id: r.source_msg_id,
+    due: r.due || '', history: history_(r.history) };
+}
+function history_(s) {
+  const list = parseMeta_(s);
+  return Array.isArray(list) ? list : [];
+}
+// The history column with one more event; due is what it was before the event.
+function event_(r, kind, note) {
+  return JSON.stringify(history_(r.history).concat({ on: today_(), kind: kind, due: r.due, note: String(note || '').trim() }));
+}
+function due_(v) {
+  const s = String(v || '');
+  if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) throw fail_('That date could not be read. Pick it again.');
+  return s;
 }
 function wOut_(r) {
   return { id: r.id, date: r.date, size: r.size, title: r.title, note: r.note, photo_id: r.photo_id, source_msg_id: r.source_msg_id };
 }
 
 function getLists_() {
-  return { prayers: rows_('Prayers').map(pOut_), wins: rows_('Wins').map(wOut_), v: 2 };
+  return { prayers: rows_('Prayers').map(pOut_), wins: rows_('Wins').map(wOut_), v: 3 };
 }
 
 function savePrayer_(req) {
   const title = String(req.title || '').trim();
   if (!title) throw fail_('Give the prayer a title.');
+  const patch = { title: title, detail: String(req.detail || '') };
+  if (req.due !== undefined) { patch.due = due_(req.due); heads_('Prayers'); }
   if (req.id) {
     const r = findById_('Prayers', req.id);
     if (!r) throw fail_('That prayer was not found.');
-    update_('Prayers', r._row, { title: title, detail: String(req.detail || '') });
+    update_('Prayers', r._row, patch);
     return pOut_(findById_('Prayers', req.id));
   }
   const rec = { id: newId_(), created: new Date().toISOString(), title: title, detail: String(req.detail || ''),
-    status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' };
+    status: 'praying', answered_date: '', answer_note: '', source_msg_id: '', due: patch.due || '' };
   append_('Prayers', rec);
   return pOut_(rec);
 }
@@ -944,7 +981,26 @@ function answerPrayer_(req) {
 function reopenPrayer_(req) {
   const r = findById_('Prayers', req.id);
   if (!r) throw fail_('That prayer was not found.');
-  update_('Prayers', r._row, { status: 'praying', answered_date: '', answer_note: '' });
+  const patch = { status: 'praying', answered_date: '', answer_note: '' };
+  if (r.status === 'laid') {
+    heads_('Prayers');
+    patch.due = '';
+    patch.history = event_(r, 'picked');
+  }
+  update_('Prayers', r._row, patch);
+  return pOut_(findById_('Prayers', req.id));
+}
+
+// He either keeps praying (with a new date or none) or lays it down.
+function passPrayer_(req) {
+  const r = findById_('Prayers', req.id);
+  if (!r) throw fail_('That prayer was not found.');
+  if (req.choice !== 'keep' && req.choice !== 'lay') throw fail_('Choose to keep praying or to lay it down.');
+  if (r.status !== 'praying') throw fail_('That prayer is no longer in Praying.');
+  const keep = req.choice === 'keep';
+  const patch = { status: keep ? 'praying' : 'laid', due: keep ? due_(req.due) : r.due, history: event_(r, keep ? 'kept' : 'laid', req.note) };
+  heads_('Prayers');
+  update_('Prayers', r._row, patch);
   return pOut_(findById_('Prayers', req.id));
 }
 

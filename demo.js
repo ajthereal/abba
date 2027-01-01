@@ -55,11 +55,13 @@ function seed() {
   m.push({ id: 'b6v', timestamp: at(0, 8, 20).toISOString(), role: 'verse', text: '', photo_id: '', lang: '', verse_ref: '', meta: { reply_to: 'b6', error: 'the Anthropic API did not answer in time' } });
 
   prayers.push(
-    { id: 'p1', created: at(21, 9).toISOString(), title: 'Wisdom for the team this month', detail: 'Clear heart for each conversation, and patience with the ones who are slow to start.', status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' },
-    { id: 'p2', created: at(14, 22).toISOString(), title: 'Jayden\'s heart for God', detail: 'That he would love You for himself, not because we do.', status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' },
+    { id: 'p1', created: at(21, 9).toISOString(), title: 'Wisdom for the team this month', due: ymd(at(-30, 12)), detail: 'Clear heart for each conversation, and patience with the ones who are slow to start.', status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' },
+    { id: 'p2', created: at(14, 22).toISOString(), title: 'Jayden\'s heart for God', due: ymd(at(1, 12)), detail: 'That he would love You for himself, not because we do.', status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' },
     { id: 'p3', created: at(6, 22, 6).toISOString(), title: 'Percaya Tuhan soal bisnis bulan ini', detail: '', status: 'praying', answered_date: '', answer_note: '', source_msg_id: 'b1' },
     { id: 'p4', created: at(40, 8).toISOString(), title: 'Safe trip and good rest in Singapore', detail: '', status: 'answered', answered_date: ymd(at(9, 12)), answer_note: 'We landed safe, everybody slept well, and the kids loved it. Thank You.', source_msg_id: '' },
-    { id: 'p5', created: at(17, 7).toISOString(), title: 'A new client who is ready to start', detail: '', status: 'answered', answered_date: ymd(at(3, 20)), answer_note: 'Tuhan terima kasih, klien itu akhirnya closing! Aku sempat mau menyerah minggu lalu.', source_msg_id: 'b3' }
+    { id: 'p5', created: at(17, 7).toISOString(), title: 'A new client who is ready to start', detail: '', status: 'answered', answered_date: ymd(at(3, 20)), answer_note: 'Tuhan terima kasih, klien itu akhirnya closing! Aku sempat mau menyerah minggu lalu.', source_msg_id: 'b3' },
+    { id: 'p6', created: at(60, 8).toISOString(), title: 'Reach 10K this month', detail: '', status: 'laid', answered_date: '', answer_note: '', source_msg_id: '', due: ymd(at(12, 12)),
+      history: [{ on: ymd(at(8, 21)), kind: 'laid', due: ymd(at(12, 12)), note: 'Not this time. I give it to You, and I will keep showing up.' }] }
   );
   wins.push(
     { id: 'w1', date: ymd(at(2, 19)), size: 'big', title: 'Jayden finished his first level', note: 'We built it together, night after night. He did the last jump himself.', photo_id: 'ph1', source_msg_id: 'b4' },
@@ -78,6 +80,7 @@ function seedStones(n) {
 }
 seed();
 seedStones(Math.min(500, Number(new URLSearchParams(globalThis.location ? location.search : '').get('stones')) || 0));
+prayers.forEach((p) => { p.due ||= ''; p.history ||= []; });
 let devices = [{ id: 'a1b2c3d4e5f6', device: 'iPhone', created: at(30, 9).toISOString(), current: true }, { id: 'f6e5d4c3b2a1', device: 'iPad', created: at(12, 9).toISOString(), current: false }];
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
@@ -121,7 +124,7 @@ const handlers = {
       : /tolong|please help|pray for|doakan/i.test(text) ? { type: 'prayer_request', title: text.slice(0, 40) } : { type: 'none' };
     const v = verse(nid(), new Date(), row.id, res.verses, res.lang, { detect });
     if (detect.type === 'answered_prayer') {
-      const id = nid(); prayers.push({ id, created: row.timestamp, title: detect.title, detail: '', status: 'answered', answered_date: ymd(new Date()), answer_note: text, source_msg_id: row.id });
+      const id = nid(); prayers.push({ id, created: row.timestamp, title: detect.title, detail: '', status: 'answered', answered_date: ymd(new Date()), answer_note: text, source_msg_id: row.id, due: '', history: [] });
       v.meta.applied = { kind: 'prayer_answered', prayerId: id, created: true, label: 'Answered prayers' };
     }
     messages.push(v);
@@ -135,7 +138,7 @@ const handlers = {
     Object.assign(v, { text: V.isa.text, verse_ref: V.isa.ref, lang: 'en', timestamp: new Date().toISOString(), meta: { reply_to: messageId, verses: [V.isa], detect: { type: 'none' }, applied: null } });
     void user; return { verse: clone(v) };
   },
-  getLists: () => clone({ prayers, wins, v: 2 }),
+  getLists: () => clone({ prayers, wins, v: 3 }),
   editMessage({ id, text }) {
     const m = find(messages, id);
     if (!text && !m.photo_id) throw new Error('Write something first.');
@@ -156,13 +159,25 @@ const handlers = {
   listDevices: () => clone({ devices }),
   removeDevice({ id }) { devices = devices.filter((d) => d.current || d.id !== id); return clone({ devices }); },
   registerPasskey: () => ({ saved: true }),
-  savePrayer({ id, title, detail }) {
-    if (id) { const p = find(prayers, id); Object.assign(p, { title, detail }); return clone(p); }
-    const p = { id: nid(), created: new Date().toISOString(), title, detail, status: 'praying', answered_date: '', answer_note: '', source_msg_id: '' };
+  savePrayer({ id, title, detail, due }) {
+    if (id) { const p = find(prayers, id); Object.assign(p, { title, detail }, due === undefined ? {} : { due }); return clone(p); }
+    const p = { id: nid(), created: new Date().toISOString(), title, detail, status: 'praying', answered_date: '', answer_note: '', source_msg_id: '', due: due || '', history: [] };
     prayers.push(p); return clone(p);
   },
   answerPrayer({ id, note }) { const p = find(prayers, id); Object.assign(p, { status: 'answered', answered_date: ymd(new Date()), answer_note: note || '' }); return clone(p); },
-  reopenPrayer({ id }) { const p = find(prayers, id); Object.assign(p, { status: 'praying', answered_date: '', answer_note: '' }); return clone(p); },
+  reopenPrayer({ id }) {
+    const p = find(prayers, id);
+    if (p.status === 'laid') { p.history.push({ on: ymd(new Date()), kind: 'picked', due: p.due, note: '' }); p.due = ''; }
+    Object.assign(p, { status: 'praying', answered_date: '', answer_note: '' }); return clone(p);
+  },
+  passPrayer({ id, choice, due, note }) {
+    const p = find(prayers, id);
+    if (choice !== 'keep' && choice !== 'lay') throw new Error('Choose to keep praying or to lay it down.');
+    if (p.status !== 'praying') throw new Error('That prayer is no longer in Praying.');
+    p.history.push({ on: ymd(new Date()), kind: choice === 'keep' ? 'kept' : 'laid', due: p.due, note: note || '' });
+    if (choice === 'keep') p.due = due || ''; else p.status = 'laid';
+    return clone(p);
+  },
   deletePrayer({ id }) { prayers = prayers.filter((p) => p.id !== id); return { deleted: true }; },
   saveWin({ id, size, title, note, date, photo }) {
     if (id) { const w = find(wins, id); Object.assign(w, { size, title, note, date: date || w.date }); if (photo) w.photo_id = 'ph2'; return clone(w); }
@@ -181,7 +196,7 @@ const handlers = {
   },
   addPrayerFromSuggestion({ verseId, title }) {
     const v = find(messages, verseId); const user = find(messages, v.meta.reply_to);
-    const p = { id: nid(), created: new Date().toISOString(), title: title || v.meta.detect.title, detail: '', status: 'praying', answered_date: '', answer_note: '', source_msg_id: user.id };
+    const p = { id: nid(), created: new Date().toISOString(), title: title || v.meta.detect.title, detail: '', status: 'praying', answered_date: '', answer_note: '', source_msg_id: user.id, due: '', history: [] };
     prayers.push(p); v.meta.applied = { kind: 'prayer_added', prayerId: p.id, label: 'Prayers' }; return { meta: clone(v.meta) };
   },
   getPhoto: ({ photoId }) => ({ mime: 'image/svg+xml', base64: photoSvg(photoId === 'ph2' ? '#cfd8cf' : '#e7dcc6', photoId === 'ph2' ? '#9fb09f' : '#b9c6b3') }),

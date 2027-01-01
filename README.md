@@ -2,6 +2,8 @@
 
 A private place to talk to God. Write (or add a photo) like a diary, and get back one or two Bible verses. Prayers, answered prayers and wins are kept so you can look back and remember.
 
+A prayer can have an optional "by when" date. When it passes, keep praying (with a new date or none) or lay it down; laid-down prayers rest in Remember, apart from the stones.
+
 ## Privacy
 
 - Your journal lives in your private Google Sheet ("Abba Data") and a private Drive folder for photos. Nothing is public, and there is no other server or database.
@@ -24,6 +26,8 @@ In the browser's IndexedDB, encrypted (AES-GCM, key derived from the device toke
 3. Run `setup()` once. It creates missing headers and logs anything still missing.
 4. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the `/exec` URL.
 5. Open the site on your iPhone or iPad in Safari, enter the URL and the setup code, then set up Face ID. Add to Home Screen.
+
+To update the server later: paste the new `apps-script/Code.gs`, then Deploy > Manage deployments > Edit > Version: New version (the URL stays the same).
 
 Try the interface without a backend: add `?demo=1` to the address (sample data, no lock, nothing saved).
 

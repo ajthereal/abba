@@ -158,6 +158,8 @@ label { display: block; font-size: 14px; color: var(--quiet); margin: 16px 0 6px
 .p-open b { font-size: 20px; line-height: 27px; font-weight: 600; text-wrap: pretty; }
 .p-open span { color: var(--verse); line-height: 23px; white-space: pre-wrap; text-wrap: pretty; }
 .p-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 8px; font-size: 14px; line-height: 20px; color: var(--quiet); }
+.p-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.p-acts .btn { padding: 0 14px; }
 .hint { margin-top: 14px; padding-left: 34px; font-size: 15px; line-height: 22px; color: var(--quiet); text-wrap: pretty; }
 
 /* ---------- remember ---------- */
@@ -186,6 +188,8 @@ label { display: block; font-size: 14px; color: var(--quiet); margin: 16px 0 6px
 .row > span { display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
 .row b { font-size: 17px; line-height: 24px; font-weight: 600; }
 .row span span { font-size: 14px; line-height: 20px; color: var(--quiet); }
+.laid h3, .along h3 { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--quiet); }
+.row > .peb.hollow { background: none; border: 1.7px solid #6F8894; }
 .devices { text-align: center; }
 
 /* ---------- tablet ---------- */
@@ -243,6 +247,14 @@ blockquote footer { margin-top: 6px; font-size: 14px; color: var(--on-water); }
 .device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
 .device + .device { border-top: 1px solid var(--line); }
 .device b { display: block; font-weight: 600; }
+
+.date-row { display: flex; gap: 4px; }
+.date-row .field { flex: 1; width: auto; min-width: 0; }
+.date-row .quiet { flex: none; white-space: nowrap; }
+.pass { margin: 16px 0 10px; }
+.along { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; overflow-wrap: anywhere; }
+.full .along { margin-top: 0; }
+.along-note { color: var(--verse); white-space: pre-wrap; }
 
 /* an opened stone */
 .sheet.full { height: var(--app-h, 100dvh); max-height: none; border-radius: 0; display: flex; flex-direction: column; padding-top: calc(var(--st) + 10px); }

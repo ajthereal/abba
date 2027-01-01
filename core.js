@@ -16,7 +16,7 @@ export const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 export const S = {
   msgs: [], outbox: [], hasOlder: false, hasNewer: false, synced: false, loading: false, syncError: '',
-  prayers: [], wins: [], listsReady: false, listsSynced: false, listsError: '', oldServer: false,
+  prayers: [], wins: [], listsReady: false, listsSynced: false, listsError: '', oldServer: false, canDue: null,
   photo: null, draftId: null, view: 'talk', panel: 'praying', filter: '', year: 0, drop: '', otd: [],
   retrying: new Set(), started: false, session: 0
 };

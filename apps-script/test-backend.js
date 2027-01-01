@@ -6,7 +6,7 @@ function sheet() {
   const d = [];
   return { d,
     getLastRow() { let n = d.length; while (n && !(d[n - 1] || []).some(x => x !== '' && x !== undefined)) n--; return n; },
-    getMaxRows: () => 1000, setFrozenRows() {}, deleteRow(n) { d.splice(n - 1, 1); },
+    cols: 26, getMaxRows: () => 1000, getMaxColumns() { return this.cols; }, insertColumnsAfter(a, n) { this.cols += n; }, setFrozenRows() {}, deleteRow(n) { d.splice(n - 1, 1); },
     getRange(r, c, nr = 1, nc = 1) {
       const o = {
         getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (d[r - 1 + i] || [])[c - 1 + j] ?? '')),
@@ -147,7 +147,7 @@ G.props.TOKEN_HASHES = '{broken';
 assert(!call('getLists').code);
 assert.strictEqual(G.props.TOKEN_HASHES, '{broken');
 G.props.TOKEN_HASHES = hashes;
-assert.strictEqual(ok('getLists').v, 2);
+assert.strictEqual(ok('getLists').v, 3);
 
 // --- devices ---
 for (let i = 0; i < 9; i++) as(enroll('d' + i))('registerPasskey'); // 10 confirmed
@@ -238,6 +238,102 @@ for (const d of ['2026-12-24', '2027-03-24', '2027-04-24', '2027-05-24', '2027-0
 }
 assert.deepStrictEqual(ok('onThisDay', { date: '2027-12-24' }).entries.map(x => x.date),
   ['2026-12-24', '2027-11-24', '2027-08-24', '2027-07-24', '2027-06-24', '2027-05-24']);
+
+// --- by when: keep praying, lay down, pick up ---
+const P = G.sheets.Prayers;
+const OLD = ['id', 'created', 'title', 'detail', 'status', 'answered_date', 'answer_note', 'source_msg_id'];
+const ALL = [...OLD, 'due', 'history'];
+const head = () => P.d[0].slice(0, 10);
+const eight = () => { // a tab from before the two new columns, trimmed to 8 wide
+  P.d.splice(0, P.d.length, [...OLD], ['old1', '2026-12-01T02:00:00.000Z', 'Old', '', 'praying', '', '', '']);
+  P.cols = 8;
+};
+const today = new Date(Date.now() + 7 * 36e5).toISOString().slice(0, 10);
+const byId = id => ok('getLists').prayers.find(p => p.id === id);
+eight();
+assert.deepStrictEqual([byId('old1').due, byId('old1').history], ['', []]);
+assert.strictEqual(P.cols, 10);
+// append paths on an 8-column tab
+eight();
+M.splice(1);
+G.reply = answer('en', 'Psalm 46:1', 'x', { type: 'answered_prayer', title: 'Filed', matches_prayer_id: null });
+let s = send('it happened');
+assert.strictEqual(ok('getLists').prayers.length, 2);
+ok('undo', { verseId: s.verse.id });
+assert.strictEqual(ok('getLists').prayers.length, 1);
+G.reply = answer('en', 'Psalm 46:1', 'x', { type: 'prayer_request', title: 'Ask', matches_prayer_id: null });
+s = send('please');
+const added = ok('addPrayerFromSuggestion', { verseId: s.verse.id }).meta.applied.prayerId;
+assert.deepStrictEqual([byId(added).due, byId(added).history], ['', []]);
+ok('undo', { verseId: s.verse.id });
+G.reply = answer('en', 'Psalm 46:1', 'x', { type: 'answered_prayer', title: 'Old', matches_prayer_id: 'old1' });
+s = send('done');
+assert.strictEqual(byId('old1').status, 'answered');
+ok('undo', { verseId: s.verse.id });
+assert.strictEqual(byId('old1').status, 'praying');
+// saving without a date leaves the headers alone; with one, names them
+ok('savePrayer', { id: 'old1', title: 'Old', detail: '' });
+assert.deepStrictEqual(head().filter(Boolean), OLD);
+assert.strictEqual(ok('savePrayer', { id: 'old1', title: 'Old', due: '2026-12-31' }).due, '2026-12-31');
+assert.deepStrictEqual(head(), ALL);
+assert.strictEqual(ok('savePrayer', { id: 'old1', title: 'Renamed' }).due, '2026-12-31'); // undefined: untouched
+for (const due of ['31-12-2026', 'soon', '2026-1-1']) {
+  assert(!call('savePrayer', { id: 'old1', title: 'x', due }).ok);
+  assert(!call('savePrayer', { title: 'x', due }).ok);
+  assert(!call('passPrayer', { id: 'old1', choice: 'keep', due }).ok);
+}
+assert.deepStrictEqual([byId('old1').title, byId('old1').due, byId('old1').history], ['Renamed', '2026-12-31', []]);
+assert.strictEqual(ok('savePrayer', { id: 'old1', title: 'Old', due: '' }).due, '');
+const made = ok('savePrayer', { title: '10K', due: '2026-12-31' });
+assert.deepStrictEqual([made.due, made.history], ['2026-12-31', []]);
+
+// keep
+assert(!call('passPrayer', { id: made.id, choice: 'drop' }).ok);
+assert(!call('passPrayer', { id: 'nope', choice: 'keep' }).ok);
+let q = ok('passPrayer', { id: made.id, choice: 'keep', due: '2027-01-31', note: ' still trusting ' });
+assert.deepStrictEqual([q.status, q.due, q.created], ['praying', '2027-01-31', made.created]);
+assert.deepStrictEqual(q.history, [{ on: today, kind: 'kept', due: '2026-12-31', note: 'still trusting' }]);
+q = ok('passPrayer', { id: made.id, choice: 'keep' });
+assert.deepStrictEqual([q.due, q.history[1].due, q.history.length], ['', '2027-01-31', 2]);
+// lay, then pick up
+ok('savePrayer', { id: made.id, title: '10K', due: '2027-02-28' });
+q = ok('passPrayer', { id: made.id, choice: 'lay', due: '2099-01-01', note: 'Yours' });
+assert.deepStrictEqual([q.status, q.due, q.created], ['laid', '2027-02-28', made.created]);
+assert.deepStrictEqual(q.history[2], { on: today, kind: 'laid', due: '2027-02-28', note: 'Yours' });
+assert(!call('passPrayer', { id: made.id, choice: 'keep' }).ok);
+assert(!call('passPrayer', { id: made.id, choice: 'lay' }).ok);
+assert.strictEqual(ok('savePrayer', { id: made.id, title: '10K' }).status, 'laid');
+q = ok('reopenPrayer', { id: made.id });
+assert.deepStrictEqual([q.status, q.due, q.created], ['praying', '', made.created]);
+assert.deepStrictEqual(q.history[3], { on: today, kind: 'picked', due: '2027-02-28', note: '' });
+// answered from laid and from praying keeps history and due; reopening an answered one too
+ok('savePrayer', { id: made.id, title: '10K', due: '2027-03-31' });
+ok('passPrayer', { id: made.id, choice: 'lay' });
+q = ok('answerPrayer', { id: made.id, note: 'yes' });
+assert.deepStrictEqual([q.status, q.due, q.history.length, q.created], ['answered', '2027-03-31', 5, made.created]);
+assert(!call('passPrayer', { id: made.id, choice: 'keep' }).ok);
+q = ok('reopenPrayer', { id: made.id });
+assert.deepStrictEqual([q.status, q.due, q.history.length], ['praying', '2027-03-31', 5]);
+q = ok('answerPrayer', { id: made.id });
+assert.deepStrictEqual([q.status, q.history.length], ['answered', 5]);
+// pass and pick up directly on an 8-column tab; corrupt history reads as empty
+eight();
+assert.strictEqual(ok('passPrayer', { id: 'old1', choice: 'lay' }).status, 'laid');
+assert.deepStrictEqual(head(), ALL);
+P.d[0].length = 8;
+assert.strictEqual(ok('reopenPrayer', { id: 'old1' }).history.length, 2);
+assert.deepStrictEqual(head(), ALL);
+for (const bad of ['{oops', '{"a":1}', '']) { P.d[1][9] = bad; assert.deepStrictEqual(byId('old1').history, []); }
+// setup() fills in missing trailing headers, and still reports different ones
+eight();
+G.logs.length = 0;
+ctx.setup();
+assert.deepStrictEqual(head(), ALL);
+assert(!G.logs.some(l => /different headers/.test(l)));
+P.d[0] = ['id', 'nope'];
+ctx.setup();
+assert(G.logs.some(l => /Tab Prayers has different headers/.test(l)));
+assert.deepStrictEqual(P.d[0], ['id', 'nope']);
 
 // --- nothing from the AI reply is logged ---
 assert(!G.logs.some(l => /TEKS KARANGAN|reply_with|tool_use/.test(l)));
