@@ -190,7 +190,7 @@ label { display: block; font-size: 14px; color: var(--quiet); margin: 16px 0 6px
 .row span span { font-size: 14px; line-height: 20px; color: var(--quiet); }
 .laid h3, .along h3 { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--quiet); }
 .row > .peb.hollow { background: none; border: 1.7px solid #6F8894; }
-.devices { text-align: center; }
+.devices { display: flex; justify-content: center; gap: 18px; }
 
 /* ---------- tablet ---------- */
 @media (min-width: 744px) {
@@ -255,6 +255,16 @@ blockquote footer { margin-top: 6px; font-size: 14px; color: var(--on-water); }
 .along { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; overflow-wrap: anywhere; }
 .full .along { margin-top: 0; }
 .along-note { color: var(--verse); white-space: pre-wrap; }
+
+.rem-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.rem-row label { display: flex; flex: 1; align-items: center; gap: 12px; min-height: 44px; margin: 0; font-size: 17px; color: var(--ink); }
+.rem-row input[type=checkbox] { width: 22px; height: 22px; margin: 0; accent-color: var(--river); }
+.rem-row .field { width: 140px; flex: none; }
+.rem-on { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 16px 0 8px; }
+#r-device { margin-bottom: 10px; }
+#r-device .notice { margin-top: 14px; }
+#r-test:empty { display: none; }
+.rem-note { margin-top: 14px; }
 
 /* an opened stone */
 .sheet.full { height: var(--app-h, 100dvh); max-height: none; border-radius: 0; display: flex; flex-direction: column; padding-top: calc(var(--st) + 10px); }

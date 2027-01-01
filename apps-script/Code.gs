@@ -6,7 +6,7 @@
  * Script Properties (Project Settings > Script Properties):
  *   ANTHROPIC_API_KEY  your Anthropic API key
  *   SETUP_CODE         a long secret code you type once on each new device
- * Run setup() once from the editor, then Deploy > New deployment > Web app:
+ * Run setup() once from the editor (again after an update; it is safe), then Deploy > New deployment > Web app:
  *   Execute as: Me, Who has access: Anyone. Paste the /exec URL into Abba.
  *
  * Secrets live ONLY in Script Properties. Device tokens are never stored raw:
@@ -60,10 +60,21 @@ function setup() {
   } catch (e) {
     problems.push('Cannot open the photos folder: ' + e.message);
   }
+  try {
+    reminders_();
+    pushKeys_();
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'remindTick') ScriptApp.deleteTrigger(t);
+    });
+    ScriptApp.newTrigger('remindTick').timeBased().everyMinutes(5).create();
+    Logger.log('Reminders are ready.');
+  } catch (e) {
+    problems.push('Reminders are not ready: ' + e.message);
+  }
   if (problems.length) {
     Logger.log('SETUP INCOMPLETE:\n- ' + problems.join('\n- '));
   } else {
-    Logger.log('Abba setup OK. Now Deploy > New deployment > Web app (Execute as: Me, Access: Anyone) and paste the /exec URL into the app.');
+    Logger.log('Abba setup OK. Now Deploy: New deployment the first time (Execute as: Me, Access: Anyone), or Manage deployments > Edit > New version to update.');
   }
 }
 
@@ -104,11 +115,17 @@ function route_(req) {
   const lockedActions = {
     sendMessage: 1, retryVerse: 1, savePrayer: 1, answerPrayer: 1, reopenPrayer: 1, deletePrayer: 1,
     passPrayer: 1, saveWin: 1, deleteWin: 1, undo: 1, addPrayerFromSuggestion: 1, registerPasskey: 1,
-    editMessage: 1, deleteMessage: 1, recheckVerse: 1, repairVerses: 1, removeDevice: 1
+    editMessage: 1, deleteMessage: 1, recheckVerse: 1, repairVerses: 1, removeDevice: 1,
+    savePush: 1, removePush: 1, saveReminders: 1
   };
   const fn = {
     registerPasskey: registerPasskey_,
     listDevices: listDevices_,
+    getReminders: getReminders_,
+    savePush: savePush_,
+    removePush: removePush_,
+    saveReminders: saveReminders_,
+    testPush: testPush_,
     removeDevice: removeDevice_,
     editMessage: editMessage_,
     deleteMessage: deleteMessage_,
@@ -226,6 +243,291 @@ function removeDevice_(req) {
   if (id === sha256_(req.token).slice(0, 12)) throw fail_('You cannot remove the device you are using.');
   saveDevices_(tokenHashes_().filter(function (x) { return x.h.slice(0, 12) !== id; }));
   return listDevices_(req);
+}
+
+/* ------------------------------------------------------------------ */
+/* Reminders: three empty Web Push nudges a day                        */
+/* ------------------------------------------------------------------ */
+
+const SLOT_NAMES = ['morning', 'noon', 'evening'];
+const SLOT_MINUTES = 30; // how late a nudge may still go out
+const MAX_SUBS = 10;
+const PUSH_SUB = 'https://ajthereal.github.io/abba/';
+
+function reminders_() {
+  const raw = PropertiesService.getScriptProperties().getProperty('REMINDERS');
+  if (raw === null || raw === undefined) {
+    return { slots: { morning: { on: true, time: '06:30' }, noon: { on: true, time: '12:00' }, evening: { on: true, time: '21:00' } }, done: {}, subs: [], last: null };
+  }
+  try {
+    const s = JSON.parse(raw);
+    if (s.done && Array.isArray(s.subs) && SLOT_NAMES.every(function (k) { return s.slots[k]; })) return s;
+  } catch (e) {}
+  throw fail_('The reminder settings on the server could not be read, so nothing was changed. Check the REMINDERS Script Property.');
+}
+
+function saveReminderState_(s) {
+  PropertiesService.getScriptProperties().setProperty('REMINDERS', JSON.stringify(s));
+}
+
+function devId_(token) { return sha256_(token).slice(0, 12); }
+
+function clock_() { return Utilities.formatDate(new Date(), tz_(), 'HH:mm'); }
+function minutes_(hhmm) { return Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)); }
+
+function getReminders_(req) {
+  const s = reminders_();
+  const tick = PropertiesService.getScriptProperties().getProperty('REMINDERS_TICK');
+  const dev = devId_(req.token);
+  return {
+    publicKey: pushKeys_().pub, slots: s.slots, last: s.last,
+    on: s.subs.some(function (x) { return x.dev === dev; }),
+    running: !!tick && Date.now() - Date.parse(tick) < 20 * 60000
+  };
+}
+
+// Only the browser push services, so the server can never be pointed anywhere else.
+function pushOrigin_(endpoint) {
+  const m = String(endpoint).match(/^https:\/\/([a-z0-9.-]+)\/\S*$/i);
+  const host = m ? m[1].toLowerCase() : '';
+  return /(\.push\.apple\.com|^fcm\.googleapis\.com|\.push\.services\.mozilla\.com)$/.test(host) ? 'https://' + host : '';
+}
+
+function savePush_(req) {
+  const endpoint = String(req.endpoint || '');
+  if (!pushOrigin_(endpoint) || endpoint.length > 500) throw fail_('That is not a push address Abba can send to.');
+  const s = reminders_(), dev = devId_(req.token);
+  s.subs = s.subs.filter(function (x) { return x.dev !== dev && x.endpoint !== endpoint; })
+    .concat({ endpoint: endpoint, dev: dev, device: String(req.device || '').slice(0, 40), added: new Date().toISOString() })
+    .slice(-MAX_SUBS);
+  saveReminderState_(s);
+  return { saved: true };
+}
+
+function removePush_(req) {
+  const s = reminders_(), dev = devId_(req.token);
+  s.subs = s.subs.filter(function (x) { return x.dev !== dev; });
+  saveReminderState_(s);
+  return { saved: true };
+}
+
+function saveReminders_(req) {
+  const s = reminders_(), slots = {}, now = minutes_(clock_());
+  SLOT_NAMES.forEach(function (k) {
+    const x = (req.slots || {})[k];
+    if (!x || typeof x.on !== 'boolean' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(x.time)) throw fail_('Each reminder needs a time and on or off.');
+    slots[k] = { on: x.on, time: x.time };
+    // a time already gone by today waits for tomorrow instead of firing at once
+    const changed = x.time !== s.slots[k].time || (x.on && !s.slots[k].on);
+    if (x.on && changed && minutes_(x.time) <= now) s.done[k] = today_();
+  });
+  s.slots = slots;
+  saveReminderState_(s);
+  return { slots: slots };
+}
+
+// Sends to this device only.
+function testPush_(req) {
+  const dev = devId_(req.token);
+  const subs = reminders_().subs.filter(function (x) { return x.dev === dev; });
+  if (!subs.length) throw fail_('Reminders are not turned on for this device.');
+  const r = sendPush_(subs);
+  locked_(function () { recordPush_(r); });
+  if (!r.sent) throw fail_('The test did not go through. ' + r.error);
+  return { sent: r.sent };
+}
+
+// One empty push per subscription. Never throws for a single device.
+function sendPush_(subs) {
+  const keys = pushKeys_(), jwts = {}, out = { sent: 0, gone: [], error: '' };
+  const plain = function (s) { return clean_(String(s).replace(/https?:\/\/\S+/g, '(address)')).slice(0, 120); };
+  subs.forEach(function (x) {
+    try {
+      const origin = pushOrigin_(x.endpoint);
+      jwts[origin] = jwts[origin] || jwt_(origin, keys);
+      const res = UrlFetchApp.fetch(x.endpoint, {
+        method: 'post', payload: '', muteHttpExceptions: true,
+        headers: { TTL: '7200', Urgency: 'high', Topic: 'abba', Authorization: 'vapid t=' + jwts[origin] + ', k=' + keys.pub }
+      });
+      const code = res.getResponseCode();
+      if (code >= 200 && code < 300) { out.sent++; return; }
+      if (code === 404 || code === 410) { out.gone.push(x.endpoint); out.error = 'A device address has expired. Turn reminders on again on that device.'; }
+      else out.error = 'Push service said ' + code + ': ' + plain(res.getContentText());
+    } catch (e) {
+      out.error = 'Could not reach the push service: ' + plain(e.message);
+    }
+  });
+  return out;
+}
+
+// Re-reads the state, so a save made while we were sending is kept. Call with the lock held.
+function recordPush_(r, done, day) {
+  const s = reminders_();
+  s.subs = s.subs.filter(function (x) { return r.gone.indexOf(x.endpoint) < 0; });
+  s.last = { at: new Date().toISOString(), sent: r.sent, error: r.error };
+  if (r.sent && done) done.forEach(function (k) { s.done[k] = day; });
+  saveReminderState_(s);
+}
+
+// Run by the 5 minute trigger that setup() installs.
+function remindTick() {
+  try { tick_(); }
+  catch (e) { console.log('remindTick: ' + e.message); }
+}
+
+function tick_() {
+  PropertiesService.getScriptProperties().setProperty('REMINDERS_TICK', new Date().toISOString());
+  const cache = CacheService.getScriptCache();
+  // Claim what is due under the lock, so two overlapping ticks cannot both send it.
+  const job = locked_(function () {
+    const s = reminders_();
+    if (!s.subs.length) return null;
+    const devs = tokenHashes_().filter(function (x) { return !expired_(x); }).map(function (x) { return x.h.slice(0, 12); });
+    const subs = s.subs.filter(function (x) { return devs.indexOf(x.dev) >= 0; });
+    if (subs.length < s.subs.length) { s.subs = subs; saveReminderState_(s); }
+    const now = minutes_(clock_()), day = today_();
+    const due = SLOT_NAMES.filter(function (k) {
+      const late = now - minutes_(s.slots[k].time);
+      return s.slots[k].on && late >= 0 && late < SLOT_MINUTES && s.done[k] !== day && !cache.get('remind_' + k + day);
+    });
+    if (!subs.length || !due.length) return null;
+    due.forEach(function (k) { cache.put('remind_' + k + day, '1', 240); });
+    return { due: due, subs: subs, day: day };
+  });
+  if (!job) return;
+  let r = { sent: 0 };
+  try { r = sendPush_(job.subs); }
+  finally {
+    // sent: remember it even if the write below cannot get the lock. Not sent: free it for the next tick.
+    job.due.forEach(function (k) {
+      if (r.sent) cache.put('remind_' + k + job.day, '1', 21600);
+      else cache.remove('remind_' + k + job.day);
+    });
+  }
+  locked_(function () { recordPush_(r, job.due, job.day); });
+}
+
+/* ------------------------------------------------------------------ */
+/* VAPID: a P-256 key and ES256 signatures (Apps Script has no ECDSA)  */
+/* BigInt() calls, not 1n literals: the Apps Script editor rejects those */
+/* ------------------------------------------------------------------ */
+
+const N0 = BigInt(0), N1 = BigInt(1), N2 = BigInt(2), N3 = BigInt(3), N4 = BigInt(4), N8 = BigInt(8);
+const EC_P = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+const EC_N = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+const EC_G = [BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'),
+  BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'), N1];
+
+function mod_(a, m) { const r = a % m; return r < N0 ? r + m : r; }
+
+function inverse_(a, m) {
+  let r0 = m, r1 = mod_(a, m), t0 = N0, t1 = N1;
+  while (r1 !== N0) {
+    const q = r0 / r1;
+    const r = r0 - q * r1, t = t0 - q * t1;
+    r0 = r1; r1 = r; t0 = t1; t1 = t;
+  }
+  return mod_(t0, m);
+}
+
+// Points are Jacobian [X, Y, Z], so only one inversion is needed at the end. Z = 0 is infinity.
+function double_(a) {
+  const X = a[0], Y = a[1], Z = a[2], p = EC_P;
+  const delta = Z * Z % p, gamma = Y * Y % p, beta = X * gamma % p;
+  const alpha = mod_(N3 * (X - delta) * (X + delta), p); // curve a = -3
+  const x = mod_(alpha * alpha - N8 * beta, p);
+  return [x, mod_(alpha * (N4 * beta - x) - N8 * gamma * gamma, p), mod_((Y + Z) * (Y + Z) - gamma - delta, p)];
+}
+
+function add_(a, b) {
+  if (a[2] === N0) return b;
+  if (b[2] === N0) return a;
+  const p = EC_P, za = a[2] * a[2] % p, zb = b[2] * b[2] % p;
+  const u1 = a[0] * zb % p, u2 = b[0] * za % p;
+  const s1 = a[1] * zb % p * b[2] % p, s2 = b[1] * za % p * a[2] % p;
+  const h = mod_(u2 - u1, p), r = mod_(s2 - s1, p);
+  if (h === N0) return r === N0 ? double_(a) : [N0, N1, N0];
+  const h2 = h * h % p, h3 = h2 * h % p, v = u1 * h2 % p;
+  const x = mod_(r * r - h3 - N2 * v, p);
+  return [x, mod_(r * (v - x) - s1 * h3, p), h * a[2] % p * b[2] % p];
+}
+
+// k times the base point, as affine [x, y]
+function multiply_(k) {
+  let sum = [N0, N1, N0];
+  for (let i = 255; i >= 0; i--) {
+    sum = double_(sum);
+    if ((k >> BigInt(i)) & N1) sum = add_(sum, EC_G);
+  }
+  const z = inverse_(sum[2], EC_P), z2 = z * z % EC_P;
+  return [sum[0] * z2 % EC_P, sum[1] * z2 % EC_P * z % EC_P];
+}
+
+// Apps Script bytes are signed (-128..127).
+function signed_(bytes) { return bytes.map(function (b) { return b > 127 ? b - 256 : b; }); }
+function bytes_(n) {
+  const hex = n.toString(16).padStart(64, '0'), out = [];
+  for (let i = 0; i < 64; i += 2) out.push(parseInt(hex.slice(i, i + 2), 16));
+  return signed_(out);
+}
+function int_(bytes) {
+  return BigInt('0x' + bytes.map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join(''));
+}
+function b64url_(bytes) { return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/, ''); }
+
+// ECDSA over SHA-256(message) with the RFC 6979 nonce, so no random source can leak the key.
+function sign_(message, d) {
+  const h = BigInt('0x' + sha256_(message)) % EC_N;
+  const hmac = function (key, data) { return Utilities.computeHmacSha256Signature(data, key); };
+  const seed = bytes_(d).concat(bytes_(h));
+  let V = bytes_(N0).map(function () { return 1; }), K = bytes_(N0);
+  [0, 1].forEach(function (i) {
+    K = hmac(K, V.concat(i, seed));
+    V = hmac(K, V);
+  });
+  for (;;) {
+    V = hmac(K, V);
+    const k = int_(V);
+    if (k > N0 && k < EC_N) {
+      const r = multiply_(k)[0] % EC_N;
+      const s = inverse_(k, EC_N) * (h + r * d) % EC_N;
+      if (r !== N0 && s !== N0) return [r, s];
+    }
+    K = hmac(K, V.concat(0));
+    V = hmac(K, V);
+  }
+}
+
+function jwt_(audience, keys) {
+  const part = function (o) { return b64url_(Utilities.newBlob(JSON.stringify(o)).getBytes()); };
+  const head = part({ typ: 'JWT', alg: 'ES256' }) + '.' + part({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: PUSH_SUB });
+  const sig = sign_(head, BigInt('0x' + keys.d));
+  return head + '.' + b64url_(bytes_(sig[0]).concat(bytes_(sig[1])));
+}
+
+// The key pair is made once and never replaced: devices are subscribed to its public half.
+function readKeys_() {
+  const raw = PropertiesService.getScriptProperties().getProperty('PUSH_KEYS');
+  if (raw === null || raw === undefined) return null;
+  try {
+    const k = JSON.parse(raw);
+    if (/^[0-9a-f]{64}$/.test(k.d) && k.pub) return k;
+  } catch (e) {}
+  throw fail_('The reminder key on the server could not be read, so nothing was changed. Check the PUSH_KEYS Script Property.');
+}
+
+// Takes the lock to create, so never call this while already holding it.
+function pushKeys_() {
+  return readKeys_() || locked_(function () {
+    const found = readKeys_();
+    if (found) return found;
+    const seed = [1, 2, 3, 4].map(function () { return Utilities.getUuid(); }).join('');
+    const d = BigInt('0x' + sha256_(seed)) % (EC_N - N1) + N1;
+    const pub = multiply_(d);
+    const keys = { d: d.toString(16).padStart(64, '0'), pub: b64url_([4].concat(bytes_(pub[0]), bytes_(pub[1]))) };
+    PropertiesService.getScriptProperties().setProperty('PUSH_KEYS', JSON.stringify(keys));
+    return keys;
+  });
 }
 
 /* ------------------------------------------------------------------ */

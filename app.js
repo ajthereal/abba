@@ -7,6 +7,7 @@ import { sync, render, restore, saveDraft, lockTalk, pump, retryAll, composerCha
 import { loadLists, renderLists, renderRemember, lockLists } from './remember.js';
 import { openSheet, parkSheet, unparkSheet, forgetSheet } from './sheets.js';
 import { openSearch, openDevices } from './more.js';
+import { openReminders, syncReminders, forgetReminders } from './reminders.js';
 
 const app = $('#app'), gate = $('#gate');
 
@@ -24,6 +25,7 @@ app.addEventListener('click', (e) => {
   const go = e.target.closest('[data-go]');
   if (go) { setView(go.dataset.go); if (go.dataset.go === 'talk') scrollBottom(); return; }
   if (e.target.closest('[data-search]')) return openSearch();
+  if (e.target.closest('[data-reminders]')) return openReminders();
   if (e.target.closest('[data-devices]')) openDevices(() => lock());
 });
 // photos open full screen, from Talk and from a stone
@@ -89,7 +91,7 @@ function showLock(message = '') {
     try { unsent = unsent || (await store.has('draft')) || (await store.has('outbox')); } catch { /* no storage, nothing kept */ }
     const lost = unsent ? ' Writing on this device that has not been sent yet will be lost.' : '';
     if (!confirm(`Remove Abba from this device and set it up again? Your entries stay safe in your sheet.${lost}`)) return;
-    auth.resetDevice(); forgetUnsent(); forgetSheet();
+    auth.resetDevice(); forgetReminders(); forgetUnsent(); forgetSheet();
     store.clear().catch(() => {});
     showSetup();
   };
@@ -138,7 +140,7 @@ async function start(token) {
     }
   }
   if (session !== S.session) return;
-  render('bottom'); pump(); loadOtd();
+  render('bottom'); pump(); loadOtd(); syncReminders();
   const [talkOk, listsOk] = await Promise.all([sync('bottom'), loadLists()]);
   if (talkOk && listsOk && session === S.session) repair();
 }
@@ -163,6 +165,9 @@ window.addEventListener('online', () => {
   if (S.syncError || !S.synced) sync('keep');
   if (S.listsError) loadLists();
 });
+
+// a tapped reminder opens Talk (when locked, unlocking lands there anyway)
+navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.open === 'talk' && S.started) { setView('talk'); scrollBottom(); } });
 
 /* keyboard and viewport (iOS) */
 const fit = () => {

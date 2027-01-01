@@ -18,7 +18,7 @@ function sheet() {
     } };
 }
 const G = { sheets: {}, props: { ANTHROPIC_API_KEY: 'k', SETUP_CODE: 'code123' }, cache: {}, propFail: false, logs: [], trashed: [], photos: 0,
-  sabda: {}, bolls: {}, web: {}, urls: [], reply: null, payload: null };
+  sabda: {}, bolls: {}, web: {}, urls: [], reply: null, payload: null, pushes: [], push: {}, triggers: [] };
 const resp = (code, body) => ({ getResponseCode: () => code, getContentText: () => body });
 function get(url) {
   G.urls.push(url);
@@ -28,23 +28,36 @@ function get(url) {
   else { key = decodeURIComponent(url.match(/\.com\/([^?]+)/)[1]); hit = G.web[key] && JSON.stringify({ text: G.web[key] }); }
   return hit ? resp(200, hit) : resp(500, '');
 }
+const signed = buf => [...buf].map(b => (b > 127 ? b - 256 : b));
+function push(url, o) {
+  G.pushes.push({ url, o });
+  const how = G.push[new URL(url).host];
+  if (typeof how === 'function') return how(url);
+  return resp(how || 201, how ? 'nope ' + url : '');
+}
+const ScriptApp = {
+  getProjectTriggers: () => [...G.triggers], deleteTrigger: t => { G.triggers = G.triggers.filter(x => x !== t); },
+  newTrigger: fn => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => G.triggers.push({ getHandlerFunction: () => fn, n }) }) }) })
+};
 const log = x => G.logs.push(String(x));
-const ctx = { console: { log }, Logger: { log }, Date, JSON, Math, String, Number, Object, Array,
+const ctx = { console: { log }, Logger: { log }, ScriptApp, Date, JSON, Math, String, Number, Object, Array,
   PropertiesService: { getScriptProperties: () => ({
     getProperty: k => { if (G.propFail && k === 'TOKEN_HASHES') throw new Error('Service error'); return G.props[k] ?? null; },
     setProperty: (k, v) => { G.props[k] = v; } }) },
-  CacheService: { getScriptCache: () => ({ get: k => G.cache[k] ?? null, put: (k, v) => { G.cache[k] = v; } }) },
+  CacheService: { getScriptCache: () => ({ get: k => G.cache[k] ?? null, put: (k, v) => { G.cache[k] = v; }, remove: k => { delete G.cache[k]; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
   Session: { getScriptTimeZone: () => 'Asia/Jakarta' },
   SpreadsheetApp: { openById: () => ({ getSheetByName: n => G.sheets[n] || null, insertSheet: n => (G.sheets[n] = sheet()) }) },
   DriveApp: { getFolderById: () => ({ getName: () => 'p', createFile: () => { const id = 'photo' + (++G.photos); return { getId: () => id }; } }),
     getFileById: id => ({ setTrashed: () => G.trashed.push(id), getParents: () => { throw new Error('no'); } }) },
-  Utilities: { DigestAlgorithm: {}, Charset: {}, getUuid: () => crypto.randomUUID(), newBlob: () => ({}), base64Decode: () => [],
-    computeDigest: (_, s) => [...crypto.createHash('sha256').update(s).digest()],
-    formatDate: d => new Date(+d + 7 * 36e5).toISOString().slice(0, 10) },
+  Utilities: { DigestAlgorithm: {}, Charset: {}, getUuid: () => crypto.randomUUID(), newBlob: d => ({ getBytes: () => signed(Buffer.from(String(d))) }), base64Decode: () => [],
+    computeDigest: (_, s) => signed(crypto.createHash('sha256').update(s).digest()),
+    computeHmacSha256Signature: (data, key) => { for (const a of [data, key]) assert(Array.isArray(a) && a.every(b => b >= -128 && b <= 127), 'signed bytes'); return signed(crypto.createHmac('sha256', Buffer.from(key)).update(Buffer.from(data)).digest()); },
+    base64EncodeWebSafe: b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+    formatDate: (d, z, f) => { const s = new Date(+d + 7 * 36e5).toISOString(); return f === 'HH:mm' ? s.slice(11, 16) : s.slice(0, 10); } },
   ContentService: { MimeType: {}, createTextOutput: s => ({ s, setMimeType() { return this; } }) },
   UrlFetchApp: {
-    fetch: (u, o) => { G.payload = JSON.parse(o.payload); if (!G.reply) return resp(529, 'down');
+    fetch: (u, o) => { if (!u.includes('anthropic')) return push(u, o); G.payload = JSON.parse(o.payload); if (!G.reply) return resp(529, 'down');
       return resp(200, JSON.stringify({ stop_reason: 'tool_use', content: [{ type: 'tool_use', input: G.reply() }] })); },
     fetchAll: rs => rs.map(r => get(r.url))
   }
@@ -334,6 +347,176 @@ P.d[0] = ['id', 'nope'];
 ctx.setup();
 assert(G.logs.some(l => /Tab Prayers has different headers/.test(l)));
 assert.deepStrictEqual(P.d[0], ['id', 'nope']);
+
+// --- reminders ---
+const RealDate = Date;
+let clock = null;
+ctx.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [clock ?? RealDate.now()])); }
+  static now() { return clock ?? RealDate.now(); }
+};
+const at = (hhmm, day = '2027-03-10') => { clock = RealDate.parse(`${day}T${hhmm}:00+07:00`); };
+const prop = k => JSON.parse(G.props[k]);
+const un = s => Buffer.from(s, 'base64url');
+const jwkFrom = pub => { const b = un(pub); assert(b.length === 65 && b[0] === 4); return crypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: b.subarray(1, 33).toString('base64url'), y: b.subarray(33).toString('base64url') } }); };
+const verifies = (msg, sig, pub) => crypto.verify('sha256', Buffer.from(msg), { key: jwkFrom(pub), dsaEncoding: 'ieee-p1363' }, sig);
+const hex = n => n.toString(16).padStart(64, '0');
+
+// RFC 6979 A.2.5, P-256 with SHA-256, message "sample"
+const x = BigInt('0xC9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721');
+assert.deepStrictEqual(Array.from(ctx.sign_('sample', x), hex), ['efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716', 'f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8']);
+assert.deepStrictEqual(Array.from(ctx.multiply_(x), hex), ['60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6', '7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299']);
+
+// key: made once by setup, which can run again
+assert.deepStrictEqual([G.triggers.length, G.triggers[0].n], [1, 5]);
+const keys = G.props.PUSH_KEYS, pub = prop('PUSH_KEYS').pub, priv = prop('PUSH_KEYS').d;
+G.triggers.push({ getHandlerFunction: () => 'other' });
+ctx.setup(); ctx.setup();
+assert.deepStrictEqual(G.triggers.map(t => t.getHandlerFunction()), ['other', 'remindTick']);
+assert.strictEqual(G.props.PUSH_KEYS, keys);
+
+// many signatures verify against the public key
+let ms = 0;
+for (let i = 0; i < 60; i++) {
+  const msg = 'message ' + i + crypto.randomUUID(), t0 = process.hrtime.bigint();
+  const sig = ctx.sign_(msg, BigInt('0x' + priv));
+  ms += Number(process.hrtime.bigint() - t0) / 1e6;
+  assert(verifies(msg, Buffer.from(hex(sig[0]) + hex(sig[1]), 'hex'), pub), msg);
+}
+console.log(`signing: ${(ms / 60).toFixed(1)} ms each`);
+
+// actions
+const responses = [];
+const api = (a, p, as_ = call) => { const r = as_(a, p); responses.push(JSON.stringify(r)); return r; };
+const good2 = (a, p, as_) => { const r = api(a, p, as_); assert(r.ok, a + ': ' + r.error); return r.data; };
+at('05:00');
+let st = good2('getReminders');
+assert.deepStrictEqual([st.publicKey, st.on, st.running, st.last, st.slots.noon], [pub, false, false, null, { on: true, time: '12:00' }]);
+assert.strictEqual(call('getReminders', { token: 'x'.repeat(50) }).code, 'auth');
+const apple = 'https://web.push.apple.com/secret-apple', goog = 'https://fcm.googleapis.com/fcm/send/secret-g';
+for (const endpoint of ['http://web.push.apple.com/a', 'https://example.com/a', 'https://web.push.apple.com.evil.com/a', 'https://evil.com/.push.apple.com/a', 'https://a@evil.com/x', 'https://xfcm.googleapis.com/a', '']) {
+  assert(!api('savePush', { endpoint }).ok, endpoint);
+}
+ctx.remindTick(); // no subscriptions: heartbeat only
+assert(G.props.REMINDERS_TICK && !G.pushes.length);
+assert.strictEqual(good2('getReminders').running, true);
+assert(!api('testPush').ok);
+const tk2 = enroll('iPad'), call2 = as(tk2); call2('registerPasskey');
+good2('savePush', { endpoint: apple, device: 'iPhone' });
+good2('savePush', { endpoint: apple, device: 'iPhone' });
+good2('savePush', { endpoint: goog, device: 'iPad' }, call2);
+assert.strictEqual(prop('REMINDERS').subs.length, 2);
+assert.strictEqual(good2('getReminders').on, true);
+
+// test push: this device only; headers and JWT
+assert.deepStrictEqual(good2('testPush'), { sent: 1 });
+assert.strictEqual(G.pushes.length, 1);
+const { url, o } = G.pushes[0];
+assert.deepStrictEqual([url, o.method, o.payload, o.muteHttpExceptions, o.headers.TTL, o.headers.Urgency, o.headers.Topic], [apple, 'post', '', true, '7200', 'high', 'abba']);
+const m = o.headers.Authorization.match(/^vapid t=([\w-]+)\.([\w-]+)\.([\w-]+), k=([\w-]+)$/);
+assert(m && m[4] === pub);
+assert.deepStrictEqual(JSON.parse(un(m[1])), { typ: 'JWT', alg: 'ES256' });
+assert.deepStrictEqual(JSON.parse(un(m[2])), { aud: 'https://web.push.apple.com', exp: clock / 1000 + 43200, sub: 'https://ajthereal.github.io/abba/' });
+assert(verifies(m[1] + '.' + m[2], un(m[3]), pub));
+
+// due window, once per slot per day
+G.pushes = [];
+const tick = (time, day) => { at(time, day); G.pushes = []; ctx.remindTick(); return G.pushes.length; };
+assert.strictEqual(tick('06:29'), 0);
+assert.strictEqual(tick('06:30'), 2);
+assert.strictEqual(prop('REMINDERS').done.morning, '2027-03-10');
+assert.deepStrictEqual([prop('REMINDERS').last.sent, prop('REMINDERS').last.error], [2, '']);
+assert.strictEqual(tick('06:35'), 0);
+G.cache = {};
+assert.strictEqual(tick('06:40'), 0); // done is in the property, not only the cache
+assert.strictEqual(tick('12:30'), 0); // window over
+assert.strictEqual(tick('06:59', '2027-03-11'), 2);
+
+// a second tick while the first is sending does nothing
+let inner = null;
+G.push['web.push.apple.com'] = () => { if (inner === null) { const n = G.pushes.length; ctx.remindTick(); inner = G.pushes.length - n; } return resp(201, ''); };
+assert.strictEqual(tick('12:00', '2027-03-11'), 2);
+assert.strictEqual(inner, 0);
+
+// one device failing does not stop the other; all failing retries
+G.push['web.push.apple.com'] = () => { throw new Error('Address unavailable: ' + apple); };
+assert.strictEqual(tick('21:00', '2027-03-11'), 2);
+assert.deepStrictEqual([prop('REMINDERS').last.sent, prop('REMINDERS').done.evening], [1, '2027-03-11']);
+assert(!prop('REMINDERS').last.error.includes('secret'));
+G.push['fcm.googleapis.com'] = 500;
+assert.strictEqual(tick('06:30', '2027-03-12'), 2);
+let now_ = prop('REMINDERS');
+assert.deepStrictEqual([now_.last.sent, now_.done.morning, now_.subs.length], [0, '2027-03-11', 2]);
+assert(!now_.last.error.includes('secret') && now_.last.error.length < 220);
+G.push = { 'fcm.googleapis.com': 500 };
+assert.strictEqual(tick('06:35', '2027-03-12'), 2);
+assert.strictEqual(prop('REMINDERS').done.morning, '2027-03-12');
+assert(prop('REMINDERS').last.error.startsWith('Push service said 500: nope (address)'));
+
+// a save made while sending is not lost
+G.push = { 'web.push.apple.com': () => { good2('saveReminders', { slots: { ...prop('REMINDERS').slots, evening: { on: false, time: '22:00' } } }); return resp(201, ''); } };
+tick('12:00', '2027-03-12');
+assert.deepStrictEqual([prop('REMINDERS').slots.evening, prop('REMINDERS').done.noon], [{ on: false, time: '22:00' }, '2027-03-12']);
+assert.strictEqual(tick('22:00', '2027-03-12'), 0);
+
+// 410 drops the subscription
+G.push = { 'fcm.googleapis.com': 410 };
+tick('06:30', '2027-03-13');
+assert.deepStrictEqual(prop('REMINDERS').subs.map(s => s.endpoint), [apple]);
+good2('savePush', { endpoint: goog, device: 'iPad' }, call2);
+assert(!api('testPush', {}, call2).ok);
+assert.strictEqual(prop('REMINDERS').subs.length, 1);
+
+// a removed device is dropped
+good2('savePush', { endpoint: goog, device: 'iPad' }, call2);
+good2('removeDevice', { id: prop('REMINDERS').subs[1].dev });
+G.push = {};
+assert.strictEqual(tick('12:00', '2027-03-13'), 1);
+assert.deepStrictEqual(prop('REMINDERS').subs.map(s => s.endpoint), [apple]);
+
+// a changed or newly enabled time that has passed waits for tomorrow
+const slots = (morning, noon, evening) => ({ morning, noon, evening });
+const on = time => ({ on: true, time }), off = time => ({ on: false, time });
+at('15:00', '2027-03-14');
+good2('saveReminders', { slots: slots(on('14:50'), on('12:00'), on('15:00')) });
+assert.strictEqual(tick('15:00', '2027-03-14'), 0);
+assert.strictEqual(tick('14:50', '2027-03-15'), 1);
+good2('saveReminders', { slots: slots(off('14:50'), on('12:00'), on('15:10')) });
+assert.strictEqual(tick('15:10', '2027-03-15'), 1);
+for (const bad of [null, {}, slots(on('24:00'), on('12:00'), on('21:00')), slots(on('6:30'), on('12:00'), on('21:00')), slots({ on: 'yes', time: '06:30' }, on('12:00'), on('21:00'))]) {
+  assert(!api('saveReminders', { slots: bad }).ok);
+}
+good2('removePush');
+assert.strictEqual(good2('getReminders').on, false);
+
+// at most 10, and the property stays small
+for (let i = 0; i < 10; i++) {
+  const t = enroll('p' + i); as(t)('registerPasskey');
+  good2('savePush', { endpoint: 'https://web.push.apple.com/' + 'x'.repeat(470) + i, device: 'd'.repeat(99) }, as(t));
+  call = as(token); if (!call('getLists').ok) { call = as(enroll('iPhone')); call('registerPasskey'); }
+}
+assert(prop('REMINDERS').subs.length === 10 && G.props.REMINDERS.length < 9000, G.props.REMINDERS.length);
+
+// corrupt properties: plain error, never overwritten
+for (const [k, bad] of [['REMINDERS', '{oops'], ['REMINDERS', '{"slots":{}}'], ['PUSH_KEYS', 'junk']]) {
+  const kept = G.props[k];
+  G.props[k] = bad;
+  const r = api('getReminders');
+  assert(!r.ok && !r.code && /could not be read/.test(r.error), r.error);
+  if (k === 'REMINDERS') for (const a of ['savePush', 'removePush', 'saveReminders', 'testPush']) assert(!api(a, { endpoint: apple, slots: {} }).ok);
+  ctx.remindTick(); ctx.setup();
+  assert.strictEqual(G.props[k], bad);
+  G.props[k] = kept;
+}
+// a lock timeout does not throw out of the trigger
+const lockWas = ctx.LockService;
+ctx.LockService = { getScriptLock: () => ({ waitLock() { throw new Error('Lock timeout'); }, releaseLock() {} }) };
+ctx.remindTick();
+ctx.LockService = lockWas;
+
+assert(![...responses, ...G.logs].some(s => s.includes(priv)), 'private key leaked');
+assert(!G.logs.some(l => l.includes('secret-')));
+clock = null;
 
 // --- nothing from the AI reply is logged ---
 assert(!G.logs.some(l => /TEKS KARANGAN|reply_with|tool_use/.test(l)));

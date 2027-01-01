@@ -33,7 +33,7 @@ export function confirmDevice() {
     .then(() => localStorage.removeItem(CONFIRM), () => {}).finally(() => { confirming = null; });
   return confirming;
 }
-function deviceName() {
+export function deviceName() {
   const ua = navigator.userAgent; // iPadOS Safari says it is a Macintosh
   const kind = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : 'Browser';
   return kind + ' ' + new Date().toISOString().slice(0, 10);

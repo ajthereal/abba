@@ -83,6 +83,8 @@ seedStones(Math.min(500, Number(new URLSearchParams(globalThis.location ? locati
 prayers.forEach((p) => { p.due ||= ''; p.history ||= []; });
 let devices = [{ id: 'a1b2c3d4e5f6', device: 'iPhone', created: at(30, 9).toISOString(), current: true }, { id: 'f6e5d4c3b2a1', device: 'iPad', created: at(12, 9).toISOString(), current: false }];
 
+// Reminders are only pretended: no subscription is made in the demo.
+let reminders = { on: false, last: null, slots: { morning: { on: true, time: '06:30' }, noon: { on: true, time: '12:00' }, evening: { on: true, time: '21:00' } } };
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const find = (arr, id) => arr.find((x) => x.id === id);
@@ -159,6 +161,11 @@ const handlers = {
   listDevices: () => clone({ devices }),
   removeDevice({ id }) { devices = devices.filter((d) => d.current || d.id !== id); return clone({ devices }); },
   registerPasskey: () => ({ saved: true }),
+  getReminders: () => clone({ publicKey: 'demo', running: true, ...reminders }),
+  savePush() { reminders.on = true; return { saved: true }; },
+  removePush() { reminders.on = false; return { saved: true }; },
+  saveReminders({ slots }) { reminders.slots = clone(slots); return clone({ slots }); },
+  testPush() { reminders.last = { at: new Date().toISOString(), sent: 1, error: '' }; return { sent: 1 }; },
   savePrayer({ id, title, detail, due }) {
     if (id) { const p = find(prayers, id); Object.assign(p, { title, detail }, due === undefined ? {} : { due }); return clone(p); }
     const p = { id: nid(), created: new Date().toISOString(), title, detail, status: 'praying', answered_date: '', answer_note: '', source_msg_id: '', due: due || '', history: [] };

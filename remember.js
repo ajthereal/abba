@@ -104,7 +104,7 @@ function otdHtml() {
 export function renderRemember() {
   const top = rememberBody.scrollTop;
   const notice = S.oldServer ? `<div class="notice"><p>${NEEDS_UPDATE}</p></div>` : '';
-  const devices = '<div class="devices"><button type="button" class="quiet" data-devices>Devices</button></div>';
+  const devices = '<div class="devices"><button type="button" class="quiet" data-reminders>Reminders</button><button type="button" class="quiet" data-devices>Devices</button></div>';
   if (!S.listsReady) { rememberBody.innerHTML = notice + waiting() + devices; return; }
   const all = stones();
   const years = [...new Set(all.map((s) => +s.date.slice(0, 4)))].sort((a, b) => b - a);
